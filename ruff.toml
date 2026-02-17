@@ -1,0 +1,7 @@
+line-length = 100
+
+[lint]
+# ANN: every function must have type hints. ty does not ask for them, so ruff does
+extend-select = ["ANN"]
+# ANN401 bans `Any` in hints. An explicit `Any` is allowed
+ignore = ["ANN401"]
