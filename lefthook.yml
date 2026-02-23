@@ -1,0 +1,17 @@
+# The only checks for this repo. Run them all with `lefthook run pre-commit --all-files`
+min_version: 2.0.16
+pre-commit:
+  parallel: true
+  jobs:
+    - name: secrets
+      run: gitleaks git --staged --redact --no-banner
+    - name: ruff
+      glob: "*.py"
+      run: uvx ruff@0.14.14 check {staged_files}
+    - name: ruff format
+      glob: "*.py"
+      run: uvx ruff@0.14.14 format --check {staged_files}
+    # ty checks the whole repo: a type error can come from a file that was not staged
+    - name: ty
+      glob: "*.py"
+      run: uvx ty@0.0.14 check
