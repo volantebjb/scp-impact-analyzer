@@ -9,6 +9,7 @@ dependencies = []
 
 [dependency-groups]
 dev = [
+    "pytest==9.0.2",
     "ruff==0.14.14",
     "ty==0.0.14",
 ]
@@ -20,3 +21,9 @@ build-backend = "uv_build"
 [tool.uv]
 # Every dependency at its version of February 2026. The resolver ignores anything newer
 exclude-newer = "2026-02-02T00:00:00Z"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --strict-config"
+filterwarnings = ["error"]
+xfail_strict = true

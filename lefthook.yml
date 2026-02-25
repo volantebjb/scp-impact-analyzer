@@ -15,3 +15,6 @@ pre-commit:
     - name: ty
       glob: "*.py"
       run: uvx ty@0.0.14 check
+    - name: pytest
+      glob: "{*.py,*.tf,*.json}"
+      run: uv run --locked pytest -q
