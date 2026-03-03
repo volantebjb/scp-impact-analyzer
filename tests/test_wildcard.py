@@ -23,6 +23,24 @@ def test_matches_ignore_case() -> None:
     assert wildcard.matches("S3:GETOBJECT", "s3:Get*", ignore_case=True)
 
 
+@pytest.mark.parametrize(
+    ("a", "b", "expected"),
+    [
+        ("s3:Get*", "s3:*Object", True),
+        ("s3:Get*", "s3:Put*", False),
+        ("*", "iam:CreateRole", True),
+        ("arn:aws:s3:::a/*", "arn:aws:s3:::b/*", False),
+        ("a?c", "ab*", True),
+        ("a?", "abc", False),
+        ("*x", "*y", False),
+        ("*", "*", True),
+    ],
+)
+def test_intersects(a: str, b: str, expected: bool) -> None:
+    assert wildcard.intersects(a, b) is expected
+    assert wildcard.intersects(b, a) is expected
+
+
 def test_normalize_collapses_runs() -> None:
     assert wildcard.normalize("a**?*b") == "a?*b"
     assert wildcard.normalize("AB*", ignore_case=True) == "ab*"

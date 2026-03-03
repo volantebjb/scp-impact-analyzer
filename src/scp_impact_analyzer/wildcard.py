@@ -2,9 +2,10 @@
 
 IAM patterns use `*` (any run of characters, also empty) and `?` (exactly one character).
 A pattern stands for a set of strings. To compare two statements without real AWS calls,
-we ask questions on those sets:
+we need three questions on those sets:
 
 - `matches(text, pattern)`: is one concrete string in the set?
+- `intersects(a, b)`: is there at least one string in both sets?
 
 Action names are case-insensitive in IAM, ARNs and condition values are not, so every
 function takes `ignore_case`.
@@ -51,6 +52,11 @@ def matches(text: str, pattern: str, *, ignore_case: bool = False) -> bool:
     )
 
 
+def intersects(a: str, b: str, *, ignore_case: bool = False) -> bool:
+    """True when at least one string matches both patterns."""
+    return _intersects(normalize(a, ignore_case=ignore_case), normalize(b, ignore_case=ignore_case))
+
+
 def _norm_text(text: str, ignore_case: bool) -> str:
     return text.lower() if ignore_case else text
 
@@ -78,3 +84,33 @@ def _match(text: str, pattern: str, *, literal: bool) -> bool:
                 new[j] = row[j - 1] and ch == p and (literal or ch not in _WILD)
         row = new
     return row[m]
+
+
+@lru_cache(maxsize=65536)
+def _intersects(a: str, b: str) -> bool:
+    # Product of the two pattern automata. A state is (i, j): the next pattern position in
+    # each. `*` may be left (epsilon) or may eat a character and stay. Two moves can be
+    # joined when some character fits both.
+    start = (0, 0)
+    seen = {start}
+    stack = [start]
+    while stack:
+        i, j = stack.pop()
+        if i == len(a) and j == len(b):
+            return True
+        nexts: list[tuple[int, int]] = []
+        if i < len(a) and a[i] == "*":
+            nexts.append((i + 1, j))
+        if j < len(b) and b[j] == "*":
+            nexts.append((i, j + 1))
+        if i < len(a) and j < len(b):
+            ca, cb = a[i], b[j]
+            ni = i if ca == "*" else i + 1
+            nj = j if cb == "*" else j + 1
+            if ca in _WILD or cb in _WILD or ca == cb:
+                nexts.append((ni, nj))
+        for state in nexts:
+            if state not in seen:
+                seen.add(state)
+                stack.append(state)
+    return False
