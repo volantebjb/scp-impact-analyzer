@@ -6,6 +6,7 @@ we need three questions on those sets:
 
 - `matches(text, pattern)`: is one concrete string in the set?
 - `intersects(a, b)`: is there at least one string in both sets?
+- `contains(outer, inner)`: is every string of `inner` also in `outer`?
 
 Action names are case-insensitive in IAM, ARNs and condition values are not, so every
 function takes `ignore_case`.
@@ -55,6 +56,20 @@ def matches(text: str, pattern: str, *, ignore_case: bool = False) -> bool:
 def intersects(a: str, b: str, *, ignore_case: bool = False) -> bool:
     """True when at least one string matches both patterns."""
     return _intersects(normalize(a, ignore_case=ignore_case), normalize(b, ignore_case=ignore_case))
+
+
+def contains(outer: str, inner: str, *, ignore_case: bool = False) -> bool:
+    """True when every string that matches `inner` also matches `outer`.
+
+    `inner` is read as a sequence of symbols where its `*` and `?` are tokens. A `*` in
+    `outer` can stand for any run of tokens, a `?` in `outer` for one token that is not `*`.
+    With both patterns in canonical form this is exact for the patterns IAM uses.
+    """
+    return _match(
+        normalize(inner, ignore_case=ignore_case),
+        normalize(outer, ignore_case=ignore_case),
+        literal=False,
+    )
 
 
 def _norm_text(text: str, ignore_case: bool) -> str:

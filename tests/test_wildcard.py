@@ -41,6 +41,25 @@ def test_intersects(a: str, b: str, expected: bool) -> None:
     assert wildcard.intersects(b, a) is expected
 
 
+@pytest.mark.parametrize(
+    ("outer", "inner", "expected"),
+    [
+        ("s3:*", "s3:Get*", True),
+        ("s3:Get*", "s3:*", False),
+        ("*", "anything?*", True),
+        ("s3:GetObject", "s3:GetObject", True),
+        ("s3:Get?bject", "s3:GetObject", True),
+        ("s3:Get?bject", "s3:Get*bject", False),
+        ("a*?", "a?*", True),
+        ("a?*", "a*?", True),
+        ("a*", "a", True),
+        ("a?", "a", False),
+    ],
+)
+def test_contains(outer: str, inner: str, expected: bool) -> None:
+    assert wildcard.contains(outer, inner) is expected
+
+
 def test_normalize_collapses_runs() -> None:
     assert wildcard.normalize("a**?*b") == "a?*b"
     assert wildcard.normalize("AB*", ignore_case=True) == "ab*"
