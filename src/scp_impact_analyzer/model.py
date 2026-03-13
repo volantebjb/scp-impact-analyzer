@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
+
+# Twelve single-character wildcards: any account ID, but never more than one ARN segment
+UNKNOWN_ACCOUNT = "?" * 12
 
 
 class PolicyError(ValueError):
@@ -53,6 +57,55 @@ class PolicyDoc:
     file: str = ""
     line: int | None = None
     address: str = ""
+
+
+class IdentityKind(StrEnum):
+    ROLE = "role"
+    USER = "user"
+    GROUP = "group"
+
+
+@dataclass
+class Identity:
+    """An IAM role, user or group found in Terraform."""
+
+    kind: IdentityKind
+    address: str
+    name: str | None
+    path: str = "/"
+    file: str = ""
+    line: int | None = None
+    members: list[str] = field(default_factory=list)
+
+    def arn_pattern(self, account_id: str | None) -> str:
+        """The aws:PrincipalArn of a call made by this identity, as a pattern.
+
+        An unknown account becomes twelve `?` (any 12-character account ID), an unknown name
+        becomes `*`. A group is never the principal: its users are.
+        """
+        account = account_id or UNKNOWN_ACCOUNT
+        name = self.name if self.name else "*"
+        path = self.path or "/"
+        if self.kind is IdentityKind.GROUP:
+            return f"arn:aws:iam::{account}:user/*"
+        return f"arn:aws:iam::{account}:{self.kind.value}{path}{name}"
+
+
+@dataclass
+class Attachment:
+    """An identity policy and the identities it is attached to (empty: not attached)."""
+
+    policy: PolicyDoc
+    identities: list[Identity] = field(default_factory=list)
+
+
+@dataclass
+class Inventory:
+    """Everything the Terraform parsers found."""
+
+    attachments: list[Attachment] = field(default_factory=list)
+    identities: list[Identity] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
 
 
 def _as_tuple(value: Any) -> tuple[str, ...]:

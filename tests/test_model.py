@@ -1,6 +1,6 @@
 import pytest
 
-from scp_impact_analyzer.model import PolicyError, statements_from_document
+from scp_impact_analyzer.model import Identity, IdentityKind, PolicyError, statements_from_document
 
 
 def test_single_statement_object_and_string_values() -> None:
@@ -45,3 +45,13 @@ def test_document_from_json_string() -> None:
 def test_invalid_documents(doc: object) -> None:
     with pytest.raises(PolicyError):
         statements_from_document(doc)
+
+
+def test_arn_patterns() -> None:
+    role = Identity(IdentityKind.ROLE, "r", "app", path="/ci/")
+    assert role.arn_pattern("111122223333") == "arn:aws:iam::111122223333:role/ci/app"
+    assert role.arn_pattern(None) == "arn:aws:iam::????????????:role/ci/app"
+    group = Identity(IdentityKind.GROUP, "g", "ops")
+    assert group.arn_pattern("111122223333") == "arn:aws:iam::111122223333:user/*"
+    unnamed = Identity(IdentityKind.USER, "u", None)
+    assert unnamed.arn_pattern("111122223333") == "arn:aws:iam::111122223333:user/*"
