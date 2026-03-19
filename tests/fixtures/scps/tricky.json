@@ -1,0 +1,36 @@
+[
+  {
+    "Name": "deny-root",
+    "Content": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "DenyRootUser",
+          "Effect": "Deny",
+          "Action": "*",
+          "Resource": "*",
+          "Condition": { "StringLike": { "aws:PrincipalArn": "arn:aws:iam::*:root" } }
+        }
+      ]
+    }
+  },
+  {
+    "Name": "require-tls",
+    "Content": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"DenyInsecureTransport\",\"Effect\":\"Deny\",\"Action\":\"s3:*\",\"Resource\":\"*\",\"Condition\":{\"Bool\":{\"aws:SecureTransport\":\"false\"}}}]}"
+  },
+  {
+    "Name": "only-our-accounts",
+    "Content": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Sid": "DenyOtherAccounts",
+          "Effect": "Deny",
+          "Action": "ssm:*",
+          "Resource": "*",
+          "Condition": { "StringNotEquals": { "aws:PrincipalAccount": ["111122223333"] } }
+        }
+      ]
+    }
+  }
+]

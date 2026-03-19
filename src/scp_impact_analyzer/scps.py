@@ -1,13 +1,17 @@
 """Load service control policies from JSON files.
 
-Accepted shape, in a single file or in every `*.json` file of a folder:
+Accepted shapes, in a single file or in every `*.json` file of a folder:
 
 - a plain policy document: `{"Version": ..., "Statement": [...]}`. The name is the file name.
+- the output of `aws organizations describe-policy`: `{"Policy": {"PolicySummary": {"Name"},
+  "Content": "<json string>"}}`.
+- a list of `{"Name": ..., "Content": <document or json string>}` objects (keys in any case).
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +44,35 @@ def _load_file(file: Path) -> list[PolicyDoc]:
         raise PolicyError(f"{file}: {exc}") from exc
 
 
+def _get(obj: Mapping[Any, Any], *names: str) -> Any:
+    lowered = {str(k).lower(): v for k, v in obj.items()}
+    for name in names:
+        if name.lower() in lowered:
+            return lowered[name.lower()]
+    return None
+
+
 def _from_data(data: Any, file: Path) -> list[PolicyDoc]:
     if isinstance(data, dict) and "Statement" in data:
         return [PolicyDoc(file.stem, statements_from_document(data), file=file.as_posix())]
-    raise PolicyError("expected a policy document")
+    if isinstance(data, dict) and isinstance(data.get("Policy"), dict):
+        policy = data["Policy"]
+        summary = policy.get("PolicySummary") or {}
+        name = summary.get("Name") or file.stem
+        return [
+            PolicyDoc(name, statements_from_document(policy.get("Content")), file=file.as_posix())
+        ]
+    if isinstance(data, list):
+        out: list[PolicyDoc] = []
+        for i, item in enumerate(data):
+            if not isinstance(item, dict):
+                raise PolicyError(f"item {i} must be an object")
+            name = _get(item, "Name") or f"{file.stem}[{i}]"
+            content = _get(item, "Content", "Policy", "Document")
+            if content is None:
+                raise PolicyError(f"item {i} ({name}) has no Content")
+            out.append(
+                PolicyDoc(str(name), statements_from_document(content), file=file.as_posix())
+            )
+        return out
+    raise PolicyError("expected a policy document, describe-policy output, or a list of policies")
