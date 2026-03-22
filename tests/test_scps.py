@@ -7,6 +7,14 @@ from scp_impact_analyzer.model import PolicyError
 from scp_impact_analyzer.scps import load_scps
 
 
+def test_control_tower_folder(control_tower: Path) -> None:
+    scps = load_scps([control_tower])
+    names = [s.name for s in scps]
+    assert "region-deny" in names
+    region = next(s for s in scps if s.name == "region-deny")
+    assert "iam:*" in region.statements[0].not_actions
+
+
 def test_list_with_string_content(fixtures: Path) -> None:
     scps = load_scps([fixtures / "scps" / "tricky.json"])
     assert [s.name for s in scps] == ["deny-root", "require-tls", "only-our-accounts"]
