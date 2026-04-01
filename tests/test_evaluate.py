@@ -1,6 +1,6 @@
 from typing import Any
 
-from scp_impact_analyzer.evaluate import action_overlap
+from scp_impact_analyzer.evaluate import action_overlap, resource_overlap
 from scp_impact_analyzer.model import Statement, statement_from_json
 
 
@@ -56,3 +56,36 @@ def test_allow_not_action() -> None:
     both = action_overlap(allow, st(Effect="Deny", NotAction="sts:*", Resource="*"))
     assert both is not None
     assert not both.full
+
+
+def test_resource_overlap_and_coverage() -> None:
+    allow = st(Effect="Allow", Action="s3:*", Resource=["arn:aws:s3:::logs/*"])
+    wide = resource_overlap(allow, st(Effect="Deny", Action="s3:*", Resource="arn:aws:s3:::*"))
+    assert wide is not None
+    assert wide.full
+    other = st(Effect="Deny", Action="s3:*", Resource="arn:aws:s3:::data/*")
+    assert resource_overlap(allow, other) is None
+
+
+def test_resource_is_case_sensitive() -> None:
+    allow = st(Effect="Allow", Action="s3:*", Resource="arn:aws:s3:::Logs/*")
+    deny = st(Effect="Deny", Action="s3:*", Resource="arn:aws:s3:::logs/*")
+    assert resource_overlap(allow, deny) is None
+
+
+def test_deny_not_resource() -> None:
+    deny = st(Effect="Deny", Action="s3:*", NotResource="arn:aws:s3:::safe-*")
+    safe = st(Effect="Allow", Action="s3:*", Resource="arn:aws:s3:::safe-bucket")
+    assert resource_overlap(safe, deny) is None
+    other = st(Effect="Allow", Action="s3:*", Resource="arn:aws:s3:::other")
+    assert resource_overlap(other, deny) is not None
+
+
+def test_allow_not_resource() -> None:
+    allow = st(Effect="Allow", Action="s3:*", NotResource="arn:aws:s3:::secret/*")
+    inside = st(Effect="Deny", Action="s3:*", Resource="arn:aws:s3:::secret/a")
+    assert resource_overlap(allow, inside) is None
+    outside = st(Effect="Deny", Action="s3:*", Resource="arn:aws:s3:::open/a")
+    assert resource_overlap(allow, outside) is not None
+    both = st(Effect="Deny", Action="s3:*", NotResource="arn:aws:s3:::x")
+    assert resource_overlap(allow, both) is not None

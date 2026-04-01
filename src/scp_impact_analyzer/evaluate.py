@@ -41,6 +41,26 @@ def action_overlap(allow: Statement, deny: Statement) -> Overlap | None:
     return None
 
 
+def resource_overlap(allow: Statement, deny: Statement) -> Overlap | None:
+    allowed = allow.resources or (() if allow.not_resources else ("*",))
+    denied = deny.resources or (() if deny.not_resources else ("*",))
+    parts: list[str] = []
+    if allowed:
+        covered = 0
+        for r in allowed:
+            hit, full = _pattern_vs_deny(r, denied, deny.not_resources, parts, ignore_case=False)
+            covered += 1 if hit and full else 0
+        if not parts:
+            return None
+        return Overlap(_unique(parts), covered == len(allowed))
+    if denied:
+        for d in denied:
+            if not any(wildcard.contains(x, d) for x in allow.not_resources):
+                parts.append(d)
+        return Overlap(_unique(parts), False) if parts else None
+    return Overlap(["* (outside both NotResource lists)"], False)
+
+
 def _pattern_vs_deny(
     pattern: str,
     denied: tuple[str, ...],
