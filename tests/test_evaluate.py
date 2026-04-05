@@ -1,11 +1,26 @@
 from typing import Any
 
-from scp_impact_analyzer.evaluate import action_overlap, resource_overlap
-from scp_impact_analyzer.model import Statement, statement_from_json
+import pytest
+
+from scp_impact_analyzer.evaluate import (
+    Context,
+    Settings,
+    Tri,
+    action_overlap,
+    evaluate_conditions,
+    resource_overlap,
+)
+from scp_impact_analyzer.model import Identity, IdentityKind, Statement, statement_from_json
+
+ACCOUNT = "111122223333"
 
 
 def st(**raw: Any) -> Statement:
     return statement_from_json(raw)
+
+
+def role(name: str, path: str = "/") -> Identity:
+    return Identity(IdentityKind.ROLE, f"aws_iam_role.{name}", name, path=path)
 
 
 def test_action_wildcards_overlap() -> None:
@@ -89,3 +104,91 @@ def test_allow_not_resource() -> None:
     assert resource_overlap(allow, outside) is not None
     both = st(Effect="Deny", Action="s3:*", NotResource="arn:aws:s3:::x")
     assert resource_overlap(allow, both) is not None
+
+
+def ctx(identity: Identity | None = None, **settings: Any) -> Context:
+    return Context.for_principal(identity or role("app"), Settings(**settings))
+
+
+def cond(block: dict[str, Any], context: Context) -> Tri:
+    deny = st(Effect="Deny", Action="*", Resource="*", Condition=block)
+    return evaluate_conditions(deny.conditions, context).state
+
+
+def test_principal_arn_exemption() -> None:
+    exempt = {"ArnNotLike": {"aws:PrincipalARN": "arn:aws:iam::*:role/AWSControlTowerExecution"}}
+    assert cond(exempt, ctx(role("AWSControlTowerExecution"))) is Tri.FALSE
+    assert cond(exempt, ctx(role("app"))) is Tri.TRUE
+
+
+def test_principal_arn_partition_wildcard() -> None:
+    exempt = {"ArnNotLike": {"aws:PrincipalArn": "arn:*:iam::*:role/AWSControlTowerExecution"}}
+    assert cond(exempt, ctx(role("AWSControlTowerExecution"))) is Tri.FALSE
+
+
+def test_root_only_deny_never_hits_roles_or_unknown_principals() -> None:
+    root = {"StringLike": {"aws:PrincipalArn": "arn:aws:iam::*:root"}}
+    assert cond(root, ctx(role("app"))) is Tri.FALSE
+    unknown = Context.for_principal(None, Settings())
+    assert cond(root, unknown) is Tri.FALSE
+
+
+def test_principal_arn_with_unknown_role_name() -> None:
+    exempt = {"StringNotLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/admin-*"}}
+    assert cond(exempt, ctx(role("app-*"))) is Tri.TRUE
+    assert cond(exempt, ctx(role("*"))) is Tri.UNKNOWN
+
+
+def test_principal_arn_string_equals_exact() -> None:
+    block = {"StringNotEquals": {"aws:PrincipalArn": f"arn:aws:iam::{ACCOUNT}:role/app"}}
+    assert cond(block, ctx(account_id=ACCOUNT)) is Tri.FALSE
+    assert cond(block, ctx()) is Tri.UNKNOWN
+
+
+def test_principal_account() -> None:
+    block = {"StringNotEquals": {"aws:PrincipalAccount": [ACCOUNT]}}
+    assert cond(block, ctx(account_id=ACCOUNT)) is Tri.FALSE
+    assert cond(block, ctx(account_id="999999999999")) is Tri.TRUE
+    assert cond(block, ctx()) is Tri.UNKNOWN
+
+
+def test_requested_region_like_and_ignore_case() -> None:
+    like = {"StringNotLike": {"aws:RequestedRegion": "us-*"}}
+    assert cond(like, ctx(regions=("us-east-2",))) is Tri.FALSE
+    ignore = {"StringEqualsIgnoreCase": {"aws:RequestedRegion": "EU-WEST-1"}}
+    assert cond(ignore, ctx(regions=("eu-west-1",))) is Tri.TRUE
+
+
+def test_conditions_are_anded() -> None:
+    block = {
+        "StringNotEquals": {"aws:RequestedRegion": "us-east-1"},
+        "ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/AWSControlTowerExecution"},
+    }
+    assert cond(block, ctx(role("AWSControlTowerExecution"), regions=("eu-west-1",))) is Tri.FALSE
+    assert cond(block, ctx(role("app"), regions=("eu-west-1",))) is Tri.TRUE
+    assert cond(block, ctx(role("app"))) is Tri.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        ({"Null": {"aws:PrincipalArn": "true"}}, Tri.FALSE),
+        ({"Null": {"aws:PrincipalArn": "false"}}, Tri.TRUE),
+        ({"Null": {"s3:x-amz-server-side-encryption": "true"}}, Tri.UNKNOWN),
+        ({"StringNotEqualsIfExists": {"aws:RequestedRegion": "us-east-1"}}, Tri.FALSE),
+        ({"StringEqualsIfExists": {"ec2:InstanceType": "t3.micro"}}, Tri.UNKNOWN),
+        ({"ForAnyValue:StringEquals": {"aws:TagKeys": "x"}}, Tri.UNKNOWN),
+        ({"NumericLessThan": {"aws:MultiFactorAuthAge": "3600"}}, Tri.UNKNOWN),
+        ({"Bool": {"aws:PrincipalIsAWSService": "true"}}, Tri.FALSE),
+        ({"StringEquals": {"aws:PrincipalType": "AssumedRole"}}, Tri.TRUE),
+        ({"IpAddress": {"aws:PrincipalAccount": "10.0.0.0/8"}}, Tri.UNKNOWN),
+    ],
+)
+def test_condition_operators(block: dict[str, Any], expected: Tri) -> None:
+    assert cond(block, ctx(regions=("us-east-1",), account_id=ACCOUNT)) is expected
+
+
+def test_user_principal_type() -> None:
+    user = Identity(IdentityKind.USER, "aws_iam_user.u", "u")
+    block = {"StringEquals": {"aws:PrincipalType": "User"}}
+    assert cond(block, ctx(user)) is Tri.TRUE
