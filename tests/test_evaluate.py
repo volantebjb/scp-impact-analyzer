@@ -5,12 +5,23 @@ import pytest
 from scp_impact_analyzer.evaluate import (
     Context,
     Settings,
+    Severity,
     Tri,
     action_overlap,
+    analyze,
     evaluate_conditions,
     resource_overlap,
 )
-from scp_impact_analyzer.model import Identity, IdentityKind, Statement, statement_from_json
+from scp_impact_analyzer.model import (
+    Attachment,
+    Identity,
+    IdentityKind,
+    Inventory,
+    PolicyDoc,
+    Statement,
+    statement_from_json,
+    statements_from_document,
+)
 
 ACCOUNT = "111122223333"
 
@@ -21,6 +32,21 @@ def st(**raw: Any) -> Statement:
 
 def role(name: str, path: str = "/") -> Identity:
     return Identity(IdentityKind.ROLE, f"aws_iam_role.{name}", name, path=path)
+
+
+def run(
+    allow: list[dict[str, Any]],
+    deny: list[dict[str, Any]],
+    identities: list[Identity] | None = None,
+    settings: Settings | None = None,
+) -> Any:
+    policy = PolicyDoc("p", statements_from_document({"Statement": allow}), file="main.tf")
+    scp = PolicyDoc("scp", statements_from_document({"Statement": deny}))
+    inv = Inventory(attachments=[Attachment(policy, identities or [role("app")])])
+    return analyze(inv, [scp], settings or Settings(account_id=ACCOUNT))
+
+
+ALLOW_S3 = {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": "*"}
 
 
 def test_action_wildcards_overlap() -> None:
@@ -192,3 +218,62 @@ def test_user_principal_type() -> None:
     user = Identity(IdentityKind.USER, "aws_iam_user.u", "u")
     block = {"StringEquals": {"aws:PrincipalType": "User"}}
     assert cond(block, ctx(user)) is Tri.TRUE
+
+
+def test_unconditional_full_block_is_critical() -> None:
+    result = run([ALLOW_S3], [{"Effect": "Deny", "Action": "s3:*", "Resource": "*"}])
+    [finding] = result.findings
+    assert finding.severity is Severity.CRITICAL
+    assert not finding.conditional
+    assert finding.principals == [f"arn:aws:iam::{ACCOUNT}:role/app"]
+    assert finding.rule_id == "scp/Statement[0]"
+
+
+def test_unconditional_partial_block_is_high() -> None:
+    result = run([ALLOW_S3], [{"Effect": "Deny", "Action": "s3:PutObject", "Resource": "*"}])
+    assert [f.severity for f in result.findings] == [Severity.HIGH]
+    assert result.findings[0].actions == ["s3:PutObject"]
+
+
+def test_unknown_condition_is_medium() -> None:
+    deny = {
+        "Effect": "Deny",
+        "Action": "s3:*",
+        "Resource": "*",
+        "Condition": {"StringNotEquals": {"aws:RequestedRegion": "us-east-1"}},
+    }
+    result = run([ALLOW_S3], [deny])
+    assert [f.severity for f in result.findings] == [Severity.MEDIUM]
+    assert result.findings[0].conditional
+
+
+def test_principals_are_merged_into_one_finding() -> None:
+    result = run(
+        [ALLOW_S3],
+        [{"Effect": "Deny", "Action": "s3:*", "Resource": "*"}],
+        identities=[role("a"), role("b")],
+    )
+    [finding] = result.findings
+    assert len(finding.principals) == 2
+
+
+def test_unattached_policy_uses_unknown_principal() -> None:
+    policy = PolicyDoc("p", statements_from_document({"Statement": [ALLOW_S3]}))
+    scp = PolicyDoc(
+        "scp",
+        statements_from_document(
+            {"Statement": [{"Effect": "Deny", "Action": "s3:*", "Resource": "*"}]}
+        ),
+    )
+    result = analyze(Inventory(attachments=[Attachment(policy)]), [scp], Settings())
+    assert result.findings[0].principals == ["(not attached in this code)"]
+
+
+def test_deny_statements_in_identity_policy_and_allow_in_scp_are_ignored() -> None:
+    result = run(
+        [{"Effect": "Deny", "Action": "s3:*", "Resource": "*"}],
+        [{"Effect": "Allow", "Action": "*", "Resource": "*"}],
+    )
+    assert result.findings == []
+    assert result.statements == 0
+    assert result.scp_statements == 0

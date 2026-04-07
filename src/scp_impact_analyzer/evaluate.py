@@ -1,21 +1,43 @@
 """Compare identity policy Allow statements with SCP Deny statements.
 
-For each Allow statement and each Deny statement of the SCPs:
+For each identity (role, user, or the unknown principal of an unattached policy), each Allow
+statement of its policies, and each Deny statement of the SCPs:
 
 1. Do the actions overlap? (`Action` / `NotAction` on both sides, with wildcards)
 2. Do the resources overlap? (`Resource` / `NotResource`)
 3. Do the Deny conditions hold for this principal? Each condition is TRUE, FALSE or
    UNKNOWN. Conditions are joined with AND, so one FALSE means the Deny never applies.
+
+Only statements that pass 1 and 2 and are not FALSE in 3 become findings.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
-from enum import Enum
+from dataclasses import dataclass, field
+from enum import Enum, StrEnum
 
 from . import wildcard
-from .model import UNKNOWN_ACCOUNT, Condition, Identity, IdentityKind, Statement
+from .model import (
+    UNKNOWN_ACCOUNT,
+    Condition,
+    Identity,
+    IdentityKind,
+    Inventory,
+    PolicyDoc,
+    Statement,
+)
+
+
+class Severity(StrEnum):
+    CRITICAL = "CRITICAL"
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+
+    @property
+    def rank(self) -> int:
+        return list(Severity).index(self)
 
 
 class Tri(Enum):
@@ -241,3 +263,126 @@ def _pattern_vs_deny(
 
 def _unique(items: list[str]) -> list[str]:
     return list(dict.fromkeys(items))
+
+
+@dataclass
+class Finding:
+    severity: Severity
+    scp: str
+    scp_sid: str
+    scp_file: str
+    policy: str
+    policy_address: str
+    file: str
+    line: int | None
+    statement: str
+    principals: list[str]
+    actions: list[str]
+    resources: list[str]
+    conditional: bool
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def rule_id(self) -> str:
+        return f"{self.scp}/{self.scp_sid}"
+
+
+@dataclass
+class Result:
+    findings: list[Finding]
+    skipped: list[str]
+    policies: int
+    statements: int
+    scp_statements: int
+
+    def count(self, severity: Severity) -> int:
+        return sum(1 for f in self.findings if f.severity is severity)
+
+
+def _principals(identities: list[Identity]) -> list[Identity | None]:
+    return list(identities) if identities else [None]
+
+
+def _principal_label(identity: Identity | None, settings: Settings) -> str:
+    if identity is None:
+        return "(not attached in this code)"
+    return identity.arn_pattern(settings.account_id)
+
+
+def analyze(inventory: Inventory, scps: list[PolicyDoc], settings: Settings) -> Result:
+    findings: dict[tuple[object, ...], Finding] = {}
+    skipped = list(inventory.skipped)
+    allow_count = 0
+    deny_statements = [
+        (scp, i, st) for scp in scps for i, st in enumerate(scp.statements) if st.is_deny
+    ]
+    for attachment in inventory.attachments:
+        policy = attachment.policy
+        for idx, allow in enumerate(policy.statements):
+            if not allow.is_allow:
+                continue
+            allow_count += 1
+            for identity in _principals(attachment.identities):
+                ctx = Context.for_principal(identity, settings)
+                for scp, sidx, deny in deny_statements:
+                    actions = action_overlap(allow, deny)
+                    if actions is None:
+                        continue
+                    resources = resource_overlap(allow, deny)
+                    if resources is None:
+                        continue
+                    cond = evaluate_conditions(deny.conditions, ctx)
+                    principal = _principal_label(identity, settings)
+                    if cond.state is Tri.FALSE:
+                        continue
+                    severity = _severity(cond, actions.full and resources.full)
+                    notes = list(cond.notes)
+                    if allow.conditions:
+                        notes.append("the Allow statement has its own conditions")
+                    key = (
+                        policy.address,
+                        idx,
+                        scp.name,
+                        sidx,
+                        severity,
+                        tuple(actions.parts),
+                        tuple(notes),
+                    )
+                    existing = findings.get(key)
+                    if existing is not None:
+                        if principal not in existing.principals:
+                            existing.principals.append(principal)
+                        continue
+                    findings[key] = Finding(
+                        severity=severity,
+                        scp=scp.name,
+                        scp_sid=deny.label(sidx),
+                        scp_file=scp.file,
+                        policy=policy.name,
+                        policy_address=policy.address,
+                        file=allow.file or policy.file,
+                        line=allow.line or policy.line,
+                        statement=allow.label(idx),
+                        principals=[principal],
+                        actions=actions.parts,
+                        resources=resources.parts,
+                        conditional=cond.state is Tri.UNKNOWN,
+                        notes=notes,
+                    )
+    ordered = sorted(
+        findings.values(),
+        key=lambda f: (f.severity.rank, f.scp, f.scp_sid, f.file, f.line or 0, f.statement),
+    )
+    return Result(
+        findings=ordered,
+        skipped=_unique(skipped),
+        policies=len(inventory.attachments),
+        statements=allow_count,
+        scp_statements=len(deny_statements),
+    )
+
+
+def _severity(cond: ConditionResult, full: bool) -> Severity:
+    if cond.state is Tri.TRUE:
+        return Severity.CRITICAL if full else Severity.HIGH
+    return Severity.MEDIUM
