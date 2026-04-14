@@ -247,6 +247,21 @@ def test_unknown_condition_is_medium() -> None:
     assert result.findings[0].conditional
 
 
+def test_exemption_is_recorded_not_reported() -> None:
+    deny = {
+        "Sid": "Protect",
+        "Effect": "Deny",
+        "Action": "s3:*",
+        "Resource": "*",
+        "Condition": {"ArnNotLike": {"aws:PrincipalArn": "arn:aws:iam::*:role/app"}},
+    }
+    result = run([ALLOW_S3], [deny])
+    assert result.findings == []
+    [exemption] = result.exemptions
+    assert exemption.scp_sid == "Protect"
+    assert "does not hold" in exemption.reason
+
+
 def test_principals_are_merged_into_one_finding() -> None:
     result = run(
         [ALLOW_S3],

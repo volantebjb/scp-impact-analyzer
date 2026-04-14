@@ -288,8 +288,19 @@ class Finding:
 
 
 @dataclass
+class Exemption:
+    scp: str
+    scp_sid: str
+    policy_address: str
+    statement: str
+    principal: str
+    reason: str
+
+
+@dataclass
 class Result:
     findings: list[Finding]
+    exemptions: list[Exemption]
     skipped: list[str]
     policies: int
     statements: int
@@ -311,6 +322,7 @@ def _principal_label(identity: Identity | None, settings: Settings) -> str:
 
 def analyze(inventory: Inventory, scps: list[PolicyDoc], settings: Settings) -> Result:
     findings: dict[tuple[object, ...], Finding] = {}
+    exemptions: list[Exemption] = []
     skipped = list(inventory.skipped)
     allow_count = 0
     deny_statements = [
@@ -334,6 +346,16 @@ def analyze(inventory: Inventory, scps: list[PolicyDoc], settings: Settings) -> 
                     cond = evaluate_conditions(deny.conditions, ctx)
                     principal = _principal_label(identity, settings)
                     if cond.state is Tri.FALSE:
+                        exemptions.append(
+                            Exemption(
+                                scp=scp.name,
+                                scp_sid=deny.label(sidx),
+                                policy_address=policy.address,
+                                statement=allow.label(idx),
+                                principal=principal,
+                                reason="; ".join(cond.notes),
+                            )
+                        )
                         continue
                     severity = _severity(cond, actions.full and resources.full)
                     notes = list(cond.notes)
@@ -375,6 +397,7 @@ def analyze(inventory: Inventory, scps: list[PolicyDoc], settings: Settings) -> 
     )
     return Result(
         findings=ordered,
+        exemptions=exemptions,
         skipped=_unique(skipped),
         policies=len(inventory.attachments),
         statements=allow_count,
