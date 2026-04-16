@@ -133,7 +133,8 @@ def test_allow_not_resource() -> None:
 
 
 def ctx(identity: Identity | None = None, **settings: Any) -> Context:
-    return Context.for_principal(identity or role("app"), Settings(**settings))
+    allow = st(Effect="Allow", Action="*", Resource="*")
+    return Context.for_principal(identity or role("app"), Settings(**settings), allow)
 
 
 def cond(block: dict[str, Any], context: Context) -> Tri:
@@ -155,7 +156,7 @@ def test_principal_arn_partition_wildcard() -> None:
 def test_root_only_deny_never_hits_roles_or_unknown_principals() -> None:
     root = {"StringLike": {"aws:PrincipalArn": "arn:aws:iam::*:root"}}
     assert cond(root, ctx(role("app"))) is Tri.FALSE
-    unknown = Context.for_principal(None, Settings())
+    unknown = Context.for_principal(None, Settings(), st(Effect="Allow", Action="*"))
     assert cond(root, unknown) is Tri.FALSE
 
 
@@ -183,6 +184,33 @@ def test_requested_region_like_and_ignore_case() -> None:
     assert cond(like, ctx(regions=("us-east-2",))) is Tri.FALSE
     ignore = {"StringEqualsIgnoreCase": {"aws:RequestedRegion": "EU-WEST-1"}}
     assert cond(ignore, ctx(regions=("eu-west-1",))) is Tri.TRUE
+
+
+def test_allow_condition_narrows_region() -> None:
+    allow = st(
+        Effect="Allow",
+        Action="ec2:*",
+        Resource="*",
+        Condition={"StringEquals": {"aws:RequestedRegion": "us-east-1"}},
+    )
+    context = Context.for_principal(
+        role("app"), Settings(regions=("us-east-1", "eu-west-1")), allow
+    )
+    assert context.values["aws:requestedregion"] == ("us-east-1",)
+    block = {"StringNotEquals": {"aws:RequestedRegion": ["us-east-1"]}}
+    assert cond(block, context) is Tri.FALSE
+
+
+def test_allow_condition_on_new_key_is_used() -> None:
+    allow = st(
+        Effect="Allow",
+        Action="s3:*",
+        Resource="*",
+        Condition={"Bool": {"aws:SecureTransport": "true"}},
+    )
+    context = Context.for_principal(role("app"), Settings(), allow)
+    block = {"Bool": {"aws:SecureTransport": "false"}}
+    assert cond(block, context) is Tri.FALSE
 
 
 def test_conditions_are_anded() -> None:

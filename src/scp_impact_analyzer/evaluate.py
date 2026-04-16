@@ -46,6 +46,16 @@ class Tri(Enum):
     UNKNOWN = "unknown"
 
 
+_NARROWING_OPERATORS = {
+    "stringequals",
+    "stringlike",
+    "stringequalsignorecase",
+    "arnequals",
+    "arnlike",
+    "bool",
+}
+
+
 @dataclass(frozen=True)
 class Settings:
     account_id: str | None = None
@@ -59,7 +69,9 @@ class Context:
     values: dict[str, tuple[str, ...]]
 
     @classmethod
-    def for_principal(cls, identity: Identity | None, settings: Settings) -> Context:
+    def for_principal(
+        cls, identity: Identity | None, settings: Settings, allow: Statement
+    ) -> Context:
         account = settings.account_id
         if identity is None:
             # A role or user of this account, never the root user
@@ -77,6 +89,18 @@ class Context:
             values["aws:principaltype"] = (
                 ("User",) if kind is not IdentityKind.ROLE else ("AssumedRole",)
             )
+        # The Allow statement's own conditions narrow the request: an Allow that only works
+        # in us-east-1 can only be blocked by a Deny that fires in us-east-1.
+        for cond in allow.conditions:
+            op = cond.operator.lower()
+            if op not in _NARROWING_OPERATORS or not cond.values:
+                continue
+            key = cond.key.lower()
+            new = tuple(cond.values)
+            if key in values:
+                kept = tuple(v for v in values[key] if any(wildcard.intersects(v, n) for n in new))
+                new = kept or new
+            values[key] = new
         return cls(values)
 
 
@@ -335,7 +359,7 @@ def analyze(inventory: Inventory, scps: list[PolicyDoc], settings: Settings) -> 
                 continue
             allow_count += 1
             for identity in _principals(attachment.identities):
-                ctx = Context.for_principal(identity, settings)
+                ctx = Context.for_principal(identity, settings, allow)
                 for scp, sidx, deny in deny_statements:
                     actions = action_overlap(allow, deny)
                     if actions is None:
