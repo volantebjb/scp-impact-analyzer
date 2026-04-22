@@ -44,6 +44,9 @@ class Tri(Enum):
     TRUE = "true"
     FALSE = "false"
     UNKNOWN = "unknown"
+    # True for some of the known values and false for the others, for example a Region
+    # deny that fires in one of the Regions the workload uses. Certain, but not everywhere.
+    PARTIAL = "partial"
 
 
 _NARROWING_OPERATORS = {
@@ -121,6 +124,8 @@ def evaluate_conditions(conditions: tuple[Condition, ...], ctx: Context) -> Cond
         label = f"{cond.operator} {cond.key}"
         if state is Tri.FALSE:
             notes.append(f"{label}: does not hold for this principal ({note})")
+        elif state is Tri.PARTIAL:
+            notes.append(f"{label}: {note}")
         elif state is Tri.UNKNOWN:
             notes.append(f"{label}: decided at request time ({note})")
             unknown.append(cond.key.lower())
@@ -128,6 +133,8 @@ def evaluate_conditions(conditions: tuple[Condition, ...], ctx: Context) -> Cond
         return ConditionResult(Tri.FALSE, [n for n in notes if "does not hold" in n], [])
     if Tri.UNKNOWN in results:
         return ConditionResult(Tri.UNKNOWN, notes, unknown)
+    if Tri.PARTIAL in results:
+        return ConditionResult(Tri.PARTIAL, notes, [])
     return ConditionResult(Tri.TRUE, notes, [])
 
 
@@ -155,6 +162,9 @@ def _condition(cond: Condition, ctx: Context) -> tuple[Tri, str]:
         return Tri.TRUE, f"value {', '.join(present)}"
     if states == {Tri.FALSE}:
         return Tri.FALSE, f"value {', '.join(present)}"
+    if Tri.UNKNOWN not in states:
+        hit = [v for v, st in per_value.items() if st is Tri.TRUE]
+        return Tri.PARTIAL, "holds only for " + ", ".join(hit)
     return Tri.UNKNOWN, f"value {', '.join(present)} is not fully known"
 
 
@@ -432,4 +442,6 @@ def analyze(inventory: Inventory, scps: list[PolicyDoc], settings: Settings) -> 
 def _severity(cond: ConditionResult, full: bool) -> Severity:
     if cond.state is Tri.TRUE:
         return Severity.CRITICAL if full else Severity.HIGH
+    if cond.state is Tri.PARTIAL:
+        return Severity.HIGH
     return Severity.MEDIUM

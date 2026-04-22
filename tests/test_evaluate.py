@@ -179,6 +179,14 @@ def test_principal_account() -> None:
     assert cond(block, ctx()) is Tri.UNKNOWN
 
 
+def test_requested_region() -> None:
+    block = {"StringNotEquals": {"aws:RequestedRegion": ["us-east-1", "us-west-2"]}}
+    assert cond(block, ctx(regions=("us-east-1",))) is Tri.FALSE
+    assert cond(block, ctx(regions=("eu-west-1",))) is Tri.TRUE
+    assert cond(block, ctx(regions=("us-east-1", "eu-west-1"))) is Tri.PARTIAL
+    assert cond(block, ctx()) is Tri.UNKNOWN
+
+
 def test_requested_region_like_and_ignore_case() -> None:
     like = {"StringNotLike": {"aws:RequestedRegion": "us-*"}}
     assert cond(like, ctx(regions=("us-east-2",))) is Tri.FALSE
@@ -261,6 +269,19 @@ def test_unconditional_partial_block_is_high() -> None:
     result = run([ALLOW_S3], [{"Effect": "Deny", "Action": "s3:PutObject", "Resource": "*"}])
     assert [f.severity for f in result.findings] == [Severity.HIGH]
     assert result.findings[0].actions == ["s3:PutObject"]
+
+
+def test_partial_region_block_is_high() -> None:
+    deny = {
+        "Effect": "Deny",
+        "NotAction": "iam:*",
+        "Resource": "*",
+        "Condition": {"StringNotEquals": {"aws:RequestedRegion": "us-east-1"}},
+    }
+    result = run([ALLOW_S3], [deny], settings=Settings(regions=("us-east-1", "eu-west-1")))
+    [finding] = result.findings
+    assert finding.severity is Severity.HIGH
+    assert any("holds only for eu-west-1" in n for n in finding.notes)
 
 
 def test_unknown_condition_is_medium() -> None:
