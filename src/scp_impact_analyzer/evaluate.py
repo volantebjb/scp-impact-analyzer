@@ -49,6 +49,26 @@ class Tri(Enum):
     PARTIAL = "partial"
 
 
+# Condition keys a caller can satisfy by how it sends the request (TLS, MFA, encryption
+# header, tags, IMDSv2). A Deny that waits only on these is a change in how the workload
+# calls AWS, not a lost permission, so it is LOW.
+CALLER_CONTROLLED_KEYS = frozenset(
+    {
+        "aws:securetransport",
+        "aws:multifactorauthpresent",
+        "aws:multifactorauthage",
+        "aws:tagkeys",
+        "s3:x-amz-server-side-encryption",
+        "s3:x-amz-server-side-encryption-aws-kms-key-id",
+        "s3:x-amz-acl",
+        "ec2:metadatahttptokens",
+        "ec2:roledelivery",
+        "ec2:encrypted",
+        "rds:storageencrypted",
+    }
+)
+CALLER_CONTROLLED_PREFIXES = ("aws:requesttag/",)
+
 _NARROWING_OPERATORS = {
     "stringequals",
     "stringlike",
@@ -444,4 +464,9 @@ def _severity(cond: ConditionResult, full: bool) -> Severity:
         return Severity.CRITICAL if full else Severity.HIGH
     if cond.state is Tri.PARTIAL:
         return Severity.HIGH
+    if cond.unknown_keys and all(
+        k in CALLER_CONTROLLED_KEYS or k.startswith(CALLER_CONTROLLED_PREFIXES)
+        for k in cond.unknown_keys
+    ):
+        return Severity.LOW
     return Severity.MEDIUM

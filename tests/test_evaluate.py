@@ -296,6 +296,17 @@ def test_unknown_condition_is_medium() -> None:
     assert result.findings[0].conditional
 
 
+def test_caller_controlled_condition_is_low() -> None:
+    deny = {
+        "Effect": "Deny",
+        "Action": "s3:*",
+        "Resource": "*",
+        "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+    }
+    result = run([ALLOW_S3], [deny])
+    assert [f.severity for f in result.findings] == [Severity.LOW]
+
+
 def test_exemption_is_recorded_not_reported() -> None:
     deny = {
         "Sid": "Protect",
@@ -341,3 +352,18 @@ def test_deny_statements_in_identity_policy_and_allow_in_scp_are_ignored() -> No
     assert result.findings == []
     assert result.statements == 0
     assert result.scp_statements == 0
+
+
+def test_findings_are_sorted_by_severity() -> None:
+    denies = [
+        {
+            "Effect": "Deny",
+            "Action": "s3:*",
+            "Resource": "*",
+            "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+        },
+        {"Effect": "Deny", "Action": "s3:*", "Resource": "*"},
+    ]
+    result = run([ALLOW_S3], denies)
+    assert [f.severity for f in result.findings] == [Severity.CRITICAL, Severity.LOW]
+    assert result.count(Severity.CRITICAL) == 1
