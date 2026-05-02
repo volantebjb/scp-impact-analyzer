@@ -332,6 +332,15 @@ def test_principals_are_merged_into_one_finding() -> None:
     assert len(finding.principals) == 2
 
 
+def test_service_linked_role_is_skipped() -> None:
+    linked = role("AWSServiceRoleForX", path="/aws-service-role/x.amazonaws.com/")
+    result = run(
+        [ALLOW_S3], [{"Effect": "Deny", "Action": "s3:*", "Resource": "*"}], identities=[linked]
+    )
+    assert result.findings == []
+    assert any("service-linked" in s for s in result.skipped)
+
+
 def test_unattached_policy_uses_unknown_principal() -> None:
     policy = PolicyDoc("p", statements_from_document({"Statement": [ALLOW_S3]}))
     scp = PolicyDoc(

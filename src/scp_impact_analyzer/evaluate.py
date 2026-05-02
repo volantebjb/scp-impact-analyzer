@@ -389,6 +389,9 @@ def analyze(inventory: Inventory, scps: list[PolicyDoc], settings: Settings) -> 
                 continue
             allow_count += 1
             for identity in _principals(attachment.identities):
+                if identity is not None and identity.path.startswith("/aws-service-role/"):
+                    skipped.append(f"{identity.address}: service-linked role, SCPs do not apply")
+                    continue
                 ctx = Context.for_principal(identity, settings, allow)
                 for scp, sidx, deny in deny_statements:
                     actions = action_overlap(allow, deny)
