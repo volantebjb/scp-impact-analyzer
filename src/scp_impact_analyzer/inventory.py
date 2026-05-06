@@ -1,0 +1,72 @@
+"""Collects identities, policies and the links between them, then builds an Inventory.
+
+The Terraform reader feeds this builder, so the linking rules live in one place.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from .model import Attachment, Identity, IdentityKind, Inventory, PolicyDoc
+
+
+@dataclass
+class InventoryBuilder:
+    identities: dict[str, Identity] = field(default_factory=dict)
+    policies: dict[str, PolicyDoc] = field(default_factory=dict)
+    links: list[tuple[str, str]] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    # Policies that are only ever used through a link (inline policies) are always analyzed;
+    # standalone managed policies are analyzed even when nothing attaches them.
+    standalone: set[str] = field(default_factory=set)
+
+    def add_identity(self, identity: Identity) -> None:
+        self.identities[identity.address] = identity
+
+    def add_policy(self, key: str, policy: PolicyDoc, *, standalone: bool = False) -> None:
+        self.policies[key] = policy
+        if standalone:
+            self.standalone.add(key)
+
+    def link(self, policy_key: str, identity_key: str) -> None:
+        self.links.append((policy_key, identity_key))
+
+    def skip(self, message: str) -> None:
+        if message not in self.skipped:
+            self.skipped.append(message)
+
+    def identity_by_name(self, kind: IdentityKind, name: str) -> str:
+        """Key of the identity with this literal name. Unknown names get a new identity.
+
+        A role named in an attachment but created outside this code still has a known ARN.
+        """
+        for key, identity in self.identities.items():
+            if identity.kind is kind and identity.name == name:
+                return key
+        key = f"external.{kind.value}.{name}"
+        if key not in self.identities:
+            self.identities[key] = Identity(kind=kind, address=key, name=name)
+        return key
+
+    def build(self) -> Inventory:
+        by_policy: dict[str, list[Identity]] = {}
+        for policy_key, identity_key in self.links:
+            identity = self.identities.get(identity_key)
+            if identity is None or policy_key not in self.policies:
+                continue
+            targets = [identity]
+            bucket = by_policy.setdefault(policy_key, [])
+            for target in targets:
+                if target not in bucket:
+                    bucket.append(target)
+
+        attachments: list[Attachment] = []
+        for key, policy in self.policies.items():
+            linked = by_policy.get(key, [])
+            if linked or key in self.standalone:
+                attachments.append(Attachment(policy=policy, identities=linked))
+        return Inventory(
+            attachments=attachments,
+            identities=list(self.identities.values()),
+            skipped=list(self.skipped),
+        )
