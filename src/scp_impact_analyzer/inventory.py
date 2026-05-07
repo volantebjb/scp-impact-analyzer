@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 
 from .model import Attachment, Identity, IdentityKind, Inventory, PolicyDoc
 
+AWS_MANAGED_PREFIX = "arn:aws:iam::aws:policy/"
+
 
 @dataclass
 class InventoryBuilder:
@@ -47,6 +49,17 @@ class InventoryBuilder:
         if key not in self.identities:
             self.identities[key] = Identity(kind=kind, address=key, name=name)
         return key
+
+    def policy_by_arn(self, arn: str) -> str | None:
+        if arn.startswith(AWS_MANAGED_PREFIX):
+            self.skip(f"AWS managed policy not analyzed (text is not in the code): {arn}")
+            return None
+        name = arn.rsplit("/", 1)[-1]
+        for key, policy in self.policies.items():
+            if key in self.standalone and policy.name == name:
+                return key
+        self.skip(f"policy ARN not found in the code: {arn}")
+        return None
 
     def build(self) -> Inventory:
         by_policy: dict[str, list[Identity]] = {}

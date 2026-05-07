@@ -41,6 +41,11 @@ _INLINE_TYPES = {
     "aws_iam_user_policy": ("user", IdentityKind.USER),
     "aws_iam_group_policy": ("group", IdentityKind.GROUP),
 }
+_ATTACH_TYPES = {
+    "aws_iam_role_policy_attachment": ("role", IdentityKind.ROLE),
+    "aws_iam_user_policy_attachment": ("user", IdentityKind.USER),
+    "aws_iam_group_policy_attachment": ("group", IdentityKind.GROUP),
+}
 
 
 @dataclass
@@ -160,6 +165,14 @@ class _Module:
                 ident = self._identity_ref(blk.body.get(attr), kind)
                 if key and ident:
                     self.b.link(key, ident)
+            elif blk.type in _ATTACH_TYPES:
+                attr, kind = _ATTACH_TYPES[blk.type]
+                self._attach(blk.body.get("policy_arn"), [(blk.body.get(attr), kind)])
+            elif blk.type == "aws_iam_policy_attachment":
+                targets = [(v, IdentityKind.ROLE) for v in _list(blk.body.get("roles"))]
+                targets += [(v, IdentityKind.USER) for v in _list(blk.body.get("users"))]
+                targets += [(v, IdentityKind.GROUP) for v in _list(blk.body.get("groups"))]
+                self._attach(blk.body.get("policy_arn"), targets)
 
     def _identity(self, blk: _Block) -> None:
         name = _str(blk.body.get("name"))
@@ -180,6 +193,28 @@ class _Module:
     def _managed_policy(self, blk: _Block) -> None:
         name = _str(blk.body.get("name")) or _str(blk.body.get("name_prefix")) or blk.name
         self._policy_from(blk, blk.body.get("policy"), name, key=blk.address, standalone=True)
+
+    def _attach(self, policy_arn: Any, targets: list[tuple[Any, IdentityKind]]) -> None:
+        text = _str(policy_arn)
+        if text is None:
+            return
+        match = _RES_REF.match(text)
+        if match and match.group(1) == "aws_iam_policy":
+            blk = self.by_ref.get(f"aws_iam_policy.{match.group(2)}")
+            key = blk.address if blk else None
+            if key is None:
+                self.b.skip(f"attached policy not found: {text}")
+        elif "${" in text:
+            self.b.skip(f"policy ARN is an expression the tool cannot read: {text}")
+            key = None
+        else:
+            key = self.b.policy_by_arn(text)
+        if key is None:
+            return
+        for ref, kind in targets:
+            ident = self._identity_ref(ref, kind)
+            if ident:
+                self.b.link(key, ident)
 
     def _identity_ref(self, value: Any, kind: IdentityKind) -> str | None:
         text = _str(value)
