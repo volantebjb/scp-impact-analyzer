@@ -17,6 +17,7 @@ class InventoryBuilder:
     identities: dict[str, Identity] = field(default_factory=dict)
     policies: dict[str, PolicyDoc] = field(default_factory=dict)
     links: list[tuple[str, str]] = field(default_factory=list)
+    memberships: list[tuple[str, str]] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     # Policies that are only ever used through a link (inline policies) are always analyzed;
     # standalone managed policies are analyzed even when nothing attaches them.
@@ -32,6 +33,9 @@ class InventoryBuilder:
 
     def link(self, policy_key: str, identity_key: str) -> None:
         self.links.append((policy_key, identity_key))
+
+    def add_membership(self, group_key: str, user_key: str) -> None:
+        self.memberships.append((group_key, user_key))
 
     def skip(self, message: str) -> None:
         if message not in self.skipped:
@@ -62,12 +66,24 @@ class InventoryBuilder:
         return None
 
     def build(self) -> Inventory:
+        members: dict[str, list[str]] = {}
+        for group_key, user_key in self.memberships:
+            members.setdefault(group_key, [])
+            if user_key not in members[group_key]:
+                members[group_key].append(user_key)
+        for group_key, users in members.items():
+            group = self.identities.get(group_key)
+            if group is not None:
+                group.members = users
+
         by_policy: dict[str, list[Identity]] = {}
         for policy_key, identity_key in self.links:
             identity = self.identities.get(identity_key)
             if identity is None or policy_key not in self.policies:
                 continue
             targets = [identity]
+            if identity.kind is IdentityKind.GROUP and identity.members:
+                targets = [self.identities[m] for m in identity.members if m in self.identities]
             bucket = by_policy.setdefault(policy_key, [])
             for target in targets:
                 if target not in bucket:

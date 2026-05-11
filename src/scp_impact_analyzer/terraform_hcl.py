@@ -173,6 +173,18 @@ class _Module:
                 targets += [(v, IdentityKind.USER) for v in _list(blk.body.get("users"))]
                 targets += [(v, IdentityKind.GROUP) for v in _list(blk.body.get("groups"))]
                 self._attach(blk.body.get("policy_arn"), targets)
+            elif blk.type == "aws_iam_group_membership":
+                group = self._identity_ref(blk.body.get("group"), IdentityKind.GROUP)
+                for user in _list(blk.body.get("users")):
+                    user_key = self._identity_ref(user, IdentityKind.USER)
+                    if group and user_key:
+                        self.b.add_membership(group, user_key)
+            elif blk.type == "aws_iam_user_group_membership":
+                user_key = self._identity_ref(blk.body.get("user"), IdentityKind.USER)
+                for group_ref in _list(blk.body.get("groups")):
+                    group = self._identity_ref(group_ref, IdentityKind.GROUP)
+                    if group and user_key:
+                        self.b.add_membership(group, user_key)
 
     def _identity(self, blk: _Block) -> None:
         name = _str(blk.body.get("name"))
