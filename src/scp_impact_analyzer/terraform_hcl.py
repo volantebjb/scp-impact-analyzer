@@ -18,6 +18,7 @@ from lark.exceptions import LarkError
 
 from .inventory import InventoryBuilder
 from .model import (
+    Condition,
     Identity,
     IdentityKind,
     Inventory,
@@ -27,9 +28,11 @@ from .model import (
     statements_from_document,
 )
 
+_DOC_REF = re.compile(r"^\$\{data\.aws_iam_policy_document\.([\w-]+)\.(?:json|minified_json)\}$")
 _RES_REF = re.compile(r"^\$\{(aws_iam_(?:role|user|group|policy))\.([\w-]+)\.(?:name|id|arn)\}$")
 _FILE_REF = re.compile(r"^\$\{file\(\"(?:\$\{path\.module\}/)?([^\"$]+)\"\)\}$")
 _HEADER = re.compile(r'^\s*(resource|data)\s+"([^"]+)"\s+"([^"]+)"\s*\{')
+_STATEMENT = re.compile(r"^\s*statement\s*\{")
 
 _IDENTITY_TYPES = {
     "aws_iam_role": IdentityKind.ROLE,
@@ -57,6 +60,7 @@ class _Block:
     file: str
     module: str
     line: int | None = None
+    statement_lines: tuple[int, ...] = ()
 
     @property
     def address(self) -> str:
@@ -72,20 +76,23 @@ def parse_hcl(text: str) -> dict[str, Any]:
     return parsed
 
 
-def _line_index(text: str) -> dict[tuple[str, str, str], int]:
-    """Line of each `resource`/`data` block."""
-    index: dict[tuple[str, str, str], int] = {}
+def _line_index(text: str) -> dict[tuple[str, str, str], tuple[int, tuple[int, ...]]]:
+    """Line of each `resource`/`data` block and of the `statement` blocks inside it."""
+    index: dict[tuple[str, str, str], tuple[int, tuple[int, ...]]] = {}
     current: tuple[str, str, str] | None = None
     start = 0
+    statements: list[int] = []
     for number, line in enumerate(text.splitlines(), start=1):
         header = _HEADER.match(line)
         if header:
             if current:
-                index[current] = start
+                index[current] = (start, tuple(statements))
             current = (header.group(1), header.group(2), header.group(3))
-            start = number
+            start, statements = number, []
+        elif current and _STATEMENT.match(line):
+            statements.append(number)
     if current:
-        index[current] = start
+        index[current] = (start, tuple(statements))
     return index
 
 
@@ -117,15 +124,15 @@ def _blocks(
     parsed: dict[str, Any],
     file: str,
     module: str,
-    lines: dict[tuple[str, str, str], int],
+    lines: dict[tuple[str, str, str], tuple[int, tuple[int, ...]]],
 ) -> list[_Block]:
     out: list[_Block] = []
     for mode in ("data", "resource"):
         for entry in parsed.get(mode, []):
             for rtype, named in entry.items():
                 for name, body in named.items():
-                    line = lines.get((mode, rtype, name))
-                    out.append(_Block(mode, rtype, name, body, file, module, line))
+                    line, statements = lines.get((mode, rtype, name), (None, ()))
+                    out.append(_Block(mode, rtype, name, body, file, module, line, statements))
     return out
 
 
@@ -148,7 +155,13 @@ class _Module:
         self.b = builder
         self.blocks = blocks
         self.folder = folder
+        self.docs = {
+            blk.name: blk
+            for blk in blocks
+            if blk.mode == "data" and blk.type == "aws_iam_policy_document"
+        }
         self.by_ref = {f"{blk.type}.{blk.name}": blk for blk in blocks if blk.mode == "resource"}
+        self._doc_cache: dict[str, list[Statement]] = {}
 
     def read(self) -> None:
         resources = [blk for blk in self.blocks if blk.mode == "resource"]
@@ -273,6 +286,9 @@ class _Module:
         text = _str(value)
         if text is None:
             return None
+        doc_match = _DOC_REF.match(text)
+        if doc_match:
+            return self._doc_statements(doc_match.group(1))
         if text.startswith("${jsonencode(") and text.endswith(")}"):
             inner = text[len("${jsonencode(") : -2]
             try:
@@ -289,3 +305,45 @@ class _Module:
         if text.lstrip().startswith("{"):
             return statements_from_document(text, line=blk.line)
         return None
+
+    def _doc_statements(self, name: str) -> list[Statement]:
+        if name in self._doc_cache:
+            return self._doc_cache[name]
+        blk = self.docs.get(name)
+        if blk is None:
+            raise PolicyError(f"data.aws_iam_policy_document.{name} not found in this folder")
+        self._doc_cache[name] = []  # stops a loop between documents
+        statements: list[Statement] = []
+        for attr in ("source_policy_documents", "source_json"):
+            for ref in _list(blk.body.get(attr)):
+                statements.extend(self._statements(ref, blk) or [])
+        raws = blk.body.get("statement", []) or []
+        statements.extend(_hcl_statement(raw, blk, i) for i, raw in enumerate(raws))
+        for ref in _list(blk.body.get("override_policy_documents")):
+            statements.extend(self._statements(ref, blk) or [])
+        self._doc_cache[name] = statements
+        return statements
+
+
+def _hcl_statement(raw: dict[str, Any], blk: _Block, index: int) -> Statement:
+    conditions: list[Condition] = []
+    for cond in raw.get("condition", []) or []:
+        conditions.append(
+            Condition(
+                str(cond.get("test", "")),
+                str(cond.get("variable", "")),
+                tuple(_list(cond.get("values"))),
+            )
+        )
+    line = blk.statement_lines[index] if index < len(blk.statement_lines) else blk.line
+    return Statement(
+        effect=_str(raw.get("effect")) or "Allow",
+        sid=_str(raw.get("sid")) or "",
+        actions=tuple(_list(raw.get("actions"))),
+        not_actions=tuple(_list(raw.get("not_actions"))),
+        resources=tuple(_list(raw.get("resources"))),
+        not_resources=tuple(_list(raw.get("not_resources"))),
+        conditions=tuple(conditions),
+        line=line,
+        file=blk.file,
+    )
