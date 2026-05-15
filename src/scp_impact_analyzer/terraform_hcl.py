@@ -186,6 +186,8 @@ class _Module:
                 targets += [(v, IdentityKind.USER) for v in _list(blk.body.get("users"))]
                 targets += [(v, IdentityKind.GROUP) for v in _list(blk.body.get("groups"))]
                 self._attach(blk.body.get("policy_arn"), targets)
+            elif blk.type == "aws_iam_role":
+                self._role_extras(blk)
             elif blk.type == "aws_iam_group_membership":
                 group = self._identity_ref(blk.body.get("group"), IdentityKind.GROUP)
                 for user in _list(blk.body.get("users")):
@@ -218,6 +220,19 @@ class _Module:
     def _managed_policy(self, blk: _Block) -> None:
         name = _str(blk.body.get("name")) or _str(blk.body.get("name_prefix")) or blk.name
         self._policy_from(blk, blk.body.get("policy"), name, key=blk.address, standalone=True)
+
+    def _role_extras(self, blk: _Block) -> None:
+        for i, inline in enumerate(blk.body.get("inline_policy", []) or []):
+            if not isinstance(inline, dict) or "policy" not in inline:
+                continue
+            name = _str(inline.get("name")) or f"{blk.name}-inline-{i}"
+            key = self._policy_from(
+                blk, inline["policy"], name, key=f"{blk.address}.inline_policy[{i}]"
+            )
+            if key:
+                self.b.link(key, blk.address)
+        for arn in _list(blk.body.get("managed_policy_arns")):
+            self._attach(arn, [(f"${{{blk.type}.{blk.name}.name}}", IdentityKind.ROLE)])
 
     def _attach(self, policy_arn: Any, targets: list[tuple[Any, IdentityKind]]) -> None:
         text = _str(policy_arn)
