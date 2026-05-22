@@ -416,6 +416,10 @@ def analyze(inventory: Inventory, scps: list[PolicyDoc], settings: Settings) -> 
                         continue
                     severity = _severity(cond, actions.full and resources.full)
                     notes = list(cond.notes)
+                    if allow.unresolved:
+                        notes.append(
+                            "some values are Terraform expressions; the tool read them as *"
+                        )
                     if allow.conditions:
                         notes.append("the Allow statement has its own conditions")
                     key = (

@@ -35,6 +35,9 @@ class Statement:
     conditions: tuple[Condition, ...] = ()
     line: int | None = None
     file: str = ""
+    # True when a value came from a Terraform expression the tool could not read. Such a
+    # value is replaced by `*`, so a finding on it may be wider than the real policy.
+    unresolved: bool = False
 
     @property
     def is_allow(self) -> bool:
@@ -136,6 +139,83 @@ def parse_conditions(block: Any) -> tuple[Condition, ...]:
     return tuple(out)
 
 
+def replace_expressions(text: str) -> tuple[str, bool]:
+    """Replace each Terraform `${...}` expression with `*`. Returns (text, changed)."""
+    if "${" not in text:
+        return text, False
+    out: list[str] = []
+    changed = False
+    i = 0
+    while i < len(text):
+        if text.startswith("${", i):
+            changed = True
+            depth = 0
+            j = i + 1
+            while j < len(text):
+                if text[j] == "{":
+                    depth += 1
+                elif text[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            out.append("*")
+            i = j + 1
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out), changed
+
+
+def _clean(values: tuple[str, ...]) -> tuple[tuple[str, ...], bool]:
+    """Replace Terraform expressions."""
+    cleaned: list[str] = []
+    changed = False
+    for value in values:
+        text, hit = replace_expressions(value)
+        cleaned.append(text)
+        changed = changed or hit
+    return tuple(cleaned), changed
+
+
+def make_statement(
+    *,
+    effect: str,
+    sid: str = "",
+    actions: tuple[str, ...] = (),
+    not_actions: tuple[str, ...] = (),
+    resources: tuple[str, ...] = (),
+    not_resources: tuple[str, ...] = (),
+    conditions: tuple[Condition, ...] = (),
+    line: int | None = None,
+    file: str = "",
+) -> Statement:
+    """Build a Statement and replace Terraform expressions in its values with `*`."""
+    flags: list[bool] = []
+    fields: list[tuple[str, ...]] = []
+    for values in (actions, not_actions, resources, not_resources):
+        cleaned, hit = _clean(values)
+        fields.append(cleaned)
+        flags.append(hit)
+    clean_conditions: list[Condition] = []
+    for cond in conditions:
+        cleaned, hit = _clean(cond.values)
+        flags.append(hit or "${" in cond.key)
+        clean_conditions.append(Condition(cond.operator, cond.key, cleaned))
+    return Statement(
+        effect=effect,
+        sid=sid,
+        actions=fields[0],
+        not_actions=fields[1],
+        resources=fields[2],
+        not_resources=fields[3],
+        conditions=tuple(clean_conditions),
+        line=line,
+        file=file,
+        unresolved=any(flags),
+    )
+
+
 def statement_from_json(raw: Any, *, line: int | None = None) -> Statement:
     if not isinstance(raw, dict):
         raise PolicyError("a Statement entry must be an object")
@@ -144,7 +224,7 @@ def statement_from_json(raw: Any, *, line: int | None = None) -> Statement:
         raise PolicyError(f"Effect must be Allow or Deny, got {effect!r}")
     if ("Action" in raw) == ("NotAction" in raw):
         raise PolicyError("a statement needs exactly one of Action and NotAction")
-    return Statement(
+    return make_statement(
         effect=effect,
         sid=str(raw.get("Sid", "")),
         actions=_as_tuple(raw.get("Action")),

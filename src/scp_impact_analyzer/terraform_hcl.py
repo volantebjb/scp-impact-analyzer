@@ -25,6 +25,8 @@ from .model import (
     PolicyDoc,
     PolicyError,
     Statement,
+    make_statement,
+    replace_expressions,
     statements_from_document,
 )
 
@@ -205,7 +207,10 @@ class _Module:
         name = _str(blk.body.get("name"))
         if name is None and _str(blk.body.get("name_prefix")):
             name = f"{blk.body['name_prefix']}*"
+        if name is not None:
+            name, _ = replace_expressions(name)
         path = _str(blk.body.get("path")) or "/"
+        path, _ = replace_expressions(path)
         self.b.add_identity(
             Identity(
                 kind=_IDENTITY_TYPES[blk.type],
@@ -267,6 +272,9 @@ class _Module:
                 return blk.address
             self.b.skip(f"identity not found in this folder: {text}")
             return None
+        if "${" in text:
+            name, _ = replace_expressions(text)
+            return self.b.identity_by_name(kind, name)
         if text.startswith("arn:"):
             text = text.rsplit("/", 1)[-1]
         return self.b.identity_by_name(kind, text)
@@ -351,7 +359,7 @@ def _hcl_statement(raw: dict[str, Any], blk: _Block, index: int) -> Statement:
             )
         )
     line = blk.statement_lines[index] if index < len(blk.statement_lines) else blk.line
-    return Statement(
+    return make_statement(
         effect=_str(raw.get("effect")) or "Allow",
         sid=_str(raw.get("sid")) or "",
         actions=tuple(_list(raw.get("actions"))),

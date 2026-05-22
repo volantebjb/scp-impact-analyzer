@@ -1,6 +1,12 @@
 import pytest
 
-from scp_impact_analyzer.model import Identity, IdentityKind, PolicyError, statements_from_document
+from scp_impact_analyzer.model import (
+    Identity,
+    IdentityKind,
+    PolicyError,
+    replace_expressions,
+    statements_from_document,
+)
 
 
 def test_single_statement_object_and_string_values() -> None:
@@ -45,6 +51,19 @@ def test_document_from_json_string() -> None:
 def test_invalid_documents(doc: object) -> None:
     with pytest.raises(PolicyError):
         statements_from_document(doc)
+
+
+def test_replace_expressions() -> None:
+    assert replace_expressions("plain") == ("plain", False)
+    assert replace_expressions("${aws_s3_bucket.b.arn}/*") == ("*/*", True)
+    assert replace_expressions("a-${lookup({x = 1}, y)}-b") == ("a-*-b", True)
+
+
+def test_terraform_expressions_mark_statement_unresolved() -> None:
+    doc = {"Statement": [{"Effect": "Allow", "Action": "s3:*", "Resource": "${var.arn}"}]}
+    [st] = statements_from_document(doc)
+    assert st.unresolved
+    assert st.resources == ("*",)
 
 
 def test_arn_patterns() -> None:
