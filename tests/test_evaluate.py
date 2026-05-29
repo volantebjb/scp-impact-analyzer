@@ -243,6 +243,7 @@ def test_conditions_are_anded() -> None:
         ({"NumericLessThan": {"aws:MultiFactorAuthAge": "3600"}}, Tri.UNKNOWN),
         ({"Bool": {"aws:PrincipalIsAWSService": "true"}}, Tri.FALSE),
         ({"StringEquals": {"aws:PrincipalType": "AssumedRole"}}, Tri.TRUE),
+        ({"StringEquals": {"aws:PrincipalArn": "${aws:username}"}}, Tri.UNKNOWN),
         ({"IpAddress": {"aws:PrincipalAccount": "10.0.0.0/8"}}, Tri.UNKNOWN),
     ],
 )

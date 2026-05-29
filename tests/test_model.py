@@ -74,3 +74,25 @@ def test_arn_patterns() -> None:
     assert group.arn_pattern("111122223333") == "arn:aws:iam::111122223333:user/*"
     unnamed = Identity(IdentityKind.USER, "u", None)
     assert unnamed.arn_pattern("111122223333") == "arn:aws:iam::111122223333:user/*"
+
+
+def test_iam_policy_variables_are_kept() -> None:
+    assert replace_expressions("arn:aws:s3:::home/${aws:username}/*") == (
+        "arn:aws:s3:::home/${aws:username}/*",
+        False,
+    )
+    assert replace_expressions("${aws:PrincipalTag/team}-${var.x}") == (
+        "${aws:PrincipalTag/team}-*",
+        True,
+    )
+
+
+def test_iam_variable_in_resource_matches_anything() -> None:
+    doc = {
+        "Statement": [
+            {"Effect": "Allow", "Action": "s3:*", "Resource": "arn:aws:s3:::home/${aws:username}/*"}
+        ]
+    }
+    [st] = statements_from_document(doc)
+    assert st.resources == ("arn:aws:s3:::home/*/*",)
+    assert not st.unresolved

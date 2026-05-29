@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -139,15 +140,25 @@ def parse_conditions(block: Any) -> tuple[Condition, ...]:
     return tuple(out)
 
 
+_IAM_VARIABLE = re.compile(r"\$\{(?:[\w-]+:[\w/.-]+|[*?$])\}")
+
+
 def replace_expressions(text: str) -> tuple[str, bool]:
-    """Replace each Terraform `${...}` expression with `*`. Returns (text, changed)."""
+    """Replace each Terraform `${...}` expression with `*`. Returns (text, changed).
+
+    IAM policy variables such as `${aws:username}` are kept: AWS fills them in, not Terraform.
+    """
     if "${" not in text:
         return text, False
     out: list[str] = []
     changed = False
     i = 0
     while i < len(text):
-        if text.startswith("${", i):
+        variable = _IAM_VARIABLE.match(text, i)
+        if variable:
+            out.append(variable.group(0))
+            i = variable.end()
+        elif text.startswith("${", i):
             changed = True
             depth = 0
             j = i + 1
@@ -167,12 +178,15 @@ def replace_expressions(text: str) -> tuple[str, bool]:
     return "".join(out), changed
 
 
-def _clean(values: tuple[str, ...]) -> tuple[tuple[str, ...], bool]:
-    """Replace Terraform expressions."""
+def _clean(values: tuple[str, ...], *, variables: bool = False) -> tuple[tuple[str, ...], bool]:
+    """Replace Terraform expressions. With `variables`, IAM policy variables become `*` too:
+    in an action or a resource a variable can stand for any text."""
     cleaned: list[str] = []
     changed = False
     for value in values:
         text, hit = replace_expressions(value)
+        if variables:
+            text = _IAM_VARIABLE.sub("*", text)
         cleaned.append(text)
         changed = changed or hit
     return tuple(cleaned), changed
@@ -194,7 +208,7 @@ def make_statement(
     flags: list[bool] = []
     fields: list[tuple[str, ...]] = []
     for values in (actions, not_actions, resources, not_resources):
-        cleaned, hit = _clean(values)
+        cleaned, hit = _clean(values, variables=True)
         fields.append(cleaned)
         flags.append(hit)
     clean_conditions: list[Condition] = []
