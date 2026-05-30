@@ -1,0 +1,113 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.14.4",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "aws_iam_role.ops[0]",
+          "mode": "managed",
+          "type": "aws_iam_role",
+          "name": "ops",
+          "index": 0,
+          "values": {
+            "name": "ops-admin",
+            "path": "/",
+            "inline_policy": [
+              {
+                "name": "trail",
+                "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"StopCtTrail\",\"Effect\":\"Allow\",\"Action\":\"cloudtrail:StopLogging\",\"Resource\":\"arn:aws:cloudtrail:us-east-1:111122223333:trail/aws-controltower-BaselineCloudTrail\"}]}"
+              }
+            ]
+          }
+        },
+        {
+          "address": "aws_iam_role_policy.kms",
+          "mode": "managed",
+          "type": "aws_iam_role_policy",
+          "name": "kms",
+          "values": {
+            "name": "kms",
+            "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"UseKeys\",\"Effect\":\"Allow\",\"Action\":[\"kms:Decrypt\",\"kms:Encrypt\"],\"Resource\":\"*\"}]}"
+          }
+        },
+        {
+          "address": "aws_iam_policy.later",
+          "mode": "managed",
+          "type": "aws_iam_policy",
+          "name": "later",
+          "values": { "name": "later" }
+        },
+        {
+          "address": "data.aws_iam_policy_document.ignored",
+          "mode": "data",
+          "type": "aws_iam_policy_document",
+          "name": "ignored",
+          "values": { "json": "{}" }
+        }
+      ],
+      "child_modules": [
+        {
+          "address": "module.app",
+          "resources": [
+            {
+              "address": "module.app.aws_iam_role.this",
+              "mode": "managed",
+              "type": "aws_iam_role",
+              "name": "this",
+              "values": { "name": "app-eu", "path": "/" }
+            },
+            {
+              "address": "module.app.aws_iam_policy.this",
+              "mode": "managed",
+              "type": "aws_iam_policy",
+              "name": "this",
+              "values": {
+                "name": "app-eu-data",
+                "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"WriteData\",\"Effect\":\"Allow\",\"Action\":\"s3:PutObject\",\"Resource\":\"arn:aws:s3:::app-eu-data/*\"}]}"
+              }
+            },
+            {
+              "address": "module.app.aws_iam_role_policy_attachment.this",
+              "mode": "managed",
+              "type": "aws_iam_role_policy_attachment",
+              "name": "this",
+              "values": { "role": "app-eu" }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "configuration": {
+    "root_module": {
+      "resources": [
+        { "address": "aws_iam_role.ops", "type": "aws_iam_role", "name": "ops", "expressions": {} },
+        {
+          "address": "aws_iam_role_policy.kms",
+          "type": "aws_iam_role_policy",
+          "name": "kms",
+          "expressions": { "role": { "references": ["aws_iam_role.ops[0].id", "aws_iam_role.ops[0]", "aws_iam_role.ops"] } }
+        }
+      ],
+      "module_calls": {
+        "app": {
+          "source": "./modules/app",
+          "module": {
+            "resources": [
+              {
+                "address": "aws_iam_role_policy_attachment.this",
+                "type": "aws_iam_role_policy_attachment",
+                "name": "this",
+                "expressions": {
+                  "policy_arn": { "references": ["aws_iam_policy.this.arn", "aws_iam_policy.this"] },
+                  "role": { "references": ["aws_iam_role.this.name", "aws_iam_role.this"] }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

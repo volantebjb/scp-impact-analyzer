@@ -1,6 +1,7 @@
 """Collects identities, policies and the links between them, then builds an Inventory.
 
-The Terraform reader feeds this builder, so the linking rules live in one place.
+Both Terraform readers (HCL source and plan JSON) feed this builder, so the linking rules
+live in one place.
 """
 
 from __future__ import annotations

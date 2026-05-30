@@ -1,7 +1,7 @@
 """Read IAM identities and identity policies from Terraform `.tf` source files.
 
 Each folder is one Terraform module. References are resolved inside the folder only;
-module calls are not followed.
+module calls are not followed (use plan JSON input for that).
 
 python-hcl2 7 gives no line numbers for values, so they come from a scan of the source text.
 """
