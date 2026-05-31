@@ -1,7 +1,12 @@
-"""Write a Result as Markdown."""
+"""Write a Result as Markdown or JSON."""
 
 from __future__ import annotations
 
+import json
+from dataclasses import asdict
+from typing import Any
+
+from . import __version__
 from .evaluate import Finding, Result, Severity
 
 
@@ -73,4 +78,20 @@ def to_markdown(result: Result) -> str:
     return "\n".join(lines)
 
 
-RENDERERS = {"markdown": to_markdown}
+def to_json(result: Result) -> str:
+    data: dict[str, Any] = {
+        "tool": {"name": "scp-impact-analyzer", "version": __version__},
+        "summary": {
+            "policies": result.policies,
+            "allow_statements": result.statements,
+            "scp_deny_statements": result.scp_statements,
+            **{sev.value.lower(): result.count(sev) for sev in Severity},
+        },
+        "findings": [{"rule_id": f.rule_id, **asdict(f)} for f in result.findings],
+        "exemptions": [asdict(e) for e in result.exemptions],
+        "not_analyzed": result.skipped,
+    }
+    return json.dumps(data, indent=2) + "\n"
+
+
+RENDERERS = {"markdown": to_markdown, "json": to_json}
