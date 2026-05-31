@@ -98,6 +98,7 @@ def test_markdown_and_sarif_files(
     capsys: pytest.CaptureFixture[str], fixtures: Path, control_tower: Path, tmp_path: Path
 ) -> None:
     md = tmp_path / "report.md"
+    sarif = tmp_path / "report.sarif"
     code = main(
         [
             str(fixtures / "workload"),
@@ -107,6 +108,8 @@ def test_markdown_and_sarif_files(
             str(fixtures / "scps" / "tricky.json"),
             "-o",
             str(md),
+            "--sarif",
+            str(sarif),
         ]
     )
     assert code == EXIT_FINDINGS
@@ -117,6 +120,19 @@ def test_markdown_and_sarif_files(
     assert "## Exempt by condition" in text
     assert "## Not analyzed" in text
     assert "may block (conditional)" in text
+
+    doc = json.loads(sarif.read_text(encoding="utf-8"))
+    assert doc["version"] == "2.1.0"
+    run = doc["runs"][0]
+    rule_ids = {r["id"] for r in run["tool"]["driver"]["rules"]}
+    assert {r["ruleId"] for r in run["results"]} <= rule_ids
+    levels = {r["level"] for r in run["results"]}
+    assert levels <= {"error", "warning", "note"}
+    first = run["results"][0]
+    assert first["locations"][0]["physicalLocation"]["region"]["startLine"] >= 1
+    assert all(
+        float(r["properties"]["security-severity"]) > 0 for r in run["tool"]["driver"]["rules"]
+    )
 
 
 def test_no_findings_markdown(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:

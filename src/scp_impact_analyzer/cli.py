@@ -11,7 +11,7 @@ from pathlib import Path
 from . import __version__
 from .evaluate import Result, Settings, Severity, analyze
 from .model import Inventory, PolicyError
-from .reports import RENDERERS
+from .reports import RENDERERS, to_sarif
 from .scps import load_scps
 from .terraform_hcl import load_hcl
 from .terraform_plan import is_plan_json, load_plan
@@ -54,6 +54,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--format", choices=sorted(RENDERERS), default="markdown")
     p.add_argument("-o", "--output", type=Path, help="write the report here, not to stdout")
+    p.add_argument("--sarif", type=Path, help="also write a SARIF file for code scanning")
     p.add_argument(
         "--fail-on",
         choices=[s.value.lower() for s in Severity] + ["none"],
@@ -105,6 +106,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.output.write_text(text, encoding="utf-8")
     else:
         sys.stdout.write(text)
+    if args.sarif:
+        args.sarif.write_text(to_sarif(result), encoding="utf-8")
     counts = ", ".join(f"{s.value} {result.count(s)}" for s in Severity)
     print(f"scp-impact-analyzer: {counts}", file=sys.stderr)
     return EXIT_FINDINGS if _fails(result, args.fail_on) else EXIT_OK

@@ -1,4 +1,4 @@
-"""Write a Result as Markdown or JSON."""
+"""Write a Result as Markdown, JSON or SARIF 2.1.0."""
 
 from __future__ import annotations
 
@@ -8,6 +8,20 @@ from typing import Any
 
 from . import __version__
 from .evaluate import Finding, Result, Severity
+
+_SARIF_LEVEL = {
+    Severity.CRITICAL: "error",
+    Severity.HIGH: "error",
+    Severity.MEDIUM: "warning",
+    Severity.LOW: "note",
+}
+# GitHub code scanning sorts by this number (0.0 to 10.0)
+_SECURITY_SEVERITY = {
+    Severity.CRITICAL: "9.0",
+    Severity.HIGH: "7.0",
+    Severity.MEDIUM: "5.0",
+    Severity.LOW: "2.0",
+}
 
 
 def _location(finding: Finding) -> str:
@@ -94,4 +108,66 @@ def to_json(result: Result) -> str:
     return json.dumps(data, indent=2) + "\n"
 
 
-RENDERERS = {"markdown": to_markdown, "json": to_json}
+def to_sarif(result: Result) -> str:
+    rules: dict[str, dict[str, Any]] = {}
+    results: list[dict[str, Any]] = []
+    for f in result.findings:
+        if f.rule_id not in rules:
+            rules[f.rule_id] = {
+                "id": f.rule_id,
+                "name": f"ScpDeny{len(rules) + 1}",
+                "shortDescription": {"text": f"Blocked by SCP {f.scp}, statement {f.scp_sid}"},
+                "helpUri": "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html",
+                "properties": {"tags": ["security", "iam", "scp"]},
+            }
+        rule = rules[f.rule_id]
+        # A rule's severity is the worst of its results
+        current = rule["properties"].get("security-severity", "0")
+        if float(_SECURITY_SEVERITY[f.severity]) > float(current):
+            rule["properties"]["security-severity"] = _SECURITY_SEVERITY[f.severity]
+        verb = "may block" if f.conditional else "blocks"
+        message = (
+            f"[{f.severity.value}] SCP {f.rule_id} {verb} {', '.join(f.actions)} "
+            f"allowed by {f.policy_address} ({f.statement}) for {', '.join(f.principals)}."
+        )
+        if f.notes:
+            message += " " + " ".join(f.notes)
+        location: dict[str, Any] = {
+            "physicalLocation": {
+                "artifactLocation": {"uri": f.file or "unknown"},
+                "region": {"startLine": f.line or 1},
+            },
+            "logicalLocations": [{"fullyQualifiedName": f.policy_address, "kind": "resource"}],
+        }
+        results.append(
+            {
+                "ruleId": f.rule_id,
+                "level": _SARIF_LEVEL[f.severity],
+                "message": {"text": message},
+                "locations": [location],
+                "partialFingerprints": {
+                    "scpImpact/v1": f"{f.rule_id}|{f.policy_address}|{f.statement}"
+                },
+            }
+        )
+    sarif = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "scp-impact-analyzer",
+                        "version": __version__,
+                        "informationUri": "https://github.com/volantebjb/scp-impact-analyzer",
+                        "rules": list(rules.values()),
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+    return json.dumps(sarif, indent=2) + "\n"
+
+
+RENDERERS = {"markdown": to_markdown, "json": to_json, "sarif": to_sarif}
