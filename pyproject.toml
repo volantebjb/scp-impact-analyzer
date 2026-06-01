@@ -16,6 +16,7 @@ scp-impact-analyzer = "scp_impact_analyzer.cli:main"
 [dependency-groups]
 dev = [
     "pytest==9.0.2",
+    "pytest-cov==7.0.0",
     "ruff==0.14.14",
     "ty==0.0.14",
 ]
@@ -30,6 +31,6 @@ exclude-newer = "2026-02-02T00:00:00Z"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--strict-markers --strict-config"
+addopts = "--strict-markers --strict-config --cov=scp_impact_analyzer --cov-branch --cov-report=term-missing --cov-fail-under=90"
 filterwarnings = ["error"]
 xfail_strict = true
