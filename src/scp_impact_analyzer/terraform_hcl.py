@@ -25,7 +25,7 @@ from .model import (
     PolicyDoc,
     PolicyError,
     Statement,
-    make_statement,
+    clean_statement,
     replace_expressions,
     statements_from_document,
 )
@@ -174,34 +174,42 @@ class _Module:
             if blk.type == "aws_iam_policy":
                 self._managed_policy(blk)
         for blk in resources:
-            if blk.type in _INLINE_TYPES:
-                attr, kind = _INLINE_TYPES[blk.type]
-                key = self._policy_from(blk, blk.body.get("policy"), blk.name)
-                ident = self._identity_ref(blk.body.get(attr), kind)
-                if key and ident:
-                    self.b.link(key, ident)
-            elif blk.type in _ATTACH_TYPES:
-                attr, kind = _ATTACH_TYPES[blk.type]
-                self._attach(blk.body.get("policy_arn"), [(blk.body.get(attr), kind)])
-            elif blk.type == "aws_iam_policy_attachment":
-                targets = [(v, IdentityKind.ROLE) for v in _list(blk.body.get("roles"))]
-                targets += [(v, IdentityKind.USER) for v in _list(blk.body.get("users"))]
-                targets += [(v, IdentityKind.GROUP) for v in _list(blk.body.get("groups"))]
-                self._attach(blk.body.get("policy_arn"), targets)
-            elif blk.type == "aws_iam_role":
-                self._role_extras(blk)
-            elif blk.type == "aws_iam_group_membership":
-                group = self._identity_ref(blk.body.get("group"), IdentityKind.GROUP)
-                for user in _list(blk.body.get("users")):
-                    user_key = self._identity_ref(user, IdentityKind.USER)
-                    if group and user_key:
-                        self.b.add_membership(group, user_key)
-            elif blk.type == "aws_iam_user_group_membership":
-                user_key = self._identity_ref(blk.body.get("user"), IdentityKind.USER)
-                for group_ref in _list(blk.body.get("groups")):
-                    group = self._identity_ref(group_ref, IdentityKind.GROUP)
-                    if group and user_key:
-                        self.b.add_membership(group, user_key)
+            self._links(blk)
+
+    def _links(self, blk: _Block) -> None:
+        if blk.type in _INLINE_TYPES:
+            self._inline_policy(blk)
+        elif blk.type in _ATTACH_TYPES:
+            attr, kind = _ATTACH_TYPES[blk.type]
+            self._attach(blk.body.get("policy_arn"), [(blk.body.get(attr), kind)])
+        elif blk.type == "aws_iam_policy_attachment":
+            targets = [(v, IdentityKind.ROLE) for v in _list(blk.body.get("roles"))]
+            targets += [(v, IdentityKind.USER) for v in _list(blk.body.get("users"))]
+            targets += [(v, IdentityKind.GROUP) for v in _list(blk.body.get("groups"))]
+            self._attach(blk.body.get("policy_arn"), targets)
+        elif blk.type == "aws_iam_role":
+            self._role_extras(blk)
+        elif blk.type == "aws_iam_group_membership":
+            users = _list(blk.body.get("users"))
+            self._memberships([blk.body.get("group")], users)
+        elif blk.type == "aws_iam_user_group_membership":
+            groups = _list(blk.body.get("groups"))
+            self._memberships(groups, [blk.body.get("user")])
+
+    def _inline_policy(self, blk: _Block) -> None:
+        attr, kind = _INLINE_TYPES[blk.type]
+        key = self._policy_from(blk, blk.body.get("policy"), blk.name)
+        ident = self._identity_ref(blk.body.get(attr), kind)
+        if key and ident:
+            self.b.link(key, ident)
+
+    def _memberships(self, groups: list[Any], users: list[Any]) -> None:
+        for group_ref in groups:
+            group = self._identity_ref(group_ref, IdentityKind.GROUP)
+            for user_ref in users:
+                user = self._identity_ref(user_ref, IdentityKind.USER)
+                if group and user:
+                    self.b.add_membership(group, user)
 
     def _identity(self, blk: _Block) -> None:
         name = _str(blk.body.get("name"))
@@ -312,22 +320,25 @@ class _Module:
         doc_match = _DOC_REF.match(text)
         if doc_match:
             return self._doc_statements(doc_match.group(1))
+        document = self._document(text)
+        if document is None:
+            return None
+        return statements_from_document(document, line=blk.line)
+
+    def _document(self, text: str) -> str | dict[str, Any] | None:
         if text.startswith("${jsonencode(") and text.endswith(")}"):
             inner = text[len("${jsonencode(") : -2]
             try:
-                document = parse_hcl(f"document = {inner}")["document"]
+                return parse_hcl(f"document = {inner}")["document"]
             except LarkError, ValueError, KeyError:
                 return None
-            return statements_from_document(document, line=blk.line)
         file_match = _FILE_REF.match(text)
         if file_match:
             path = self.folder / file_match.group(1)
             if not path.is_file():
                 raise PolicyError(f"policy file not found: {file_match.group(1)}")
-            return statements_from_document(path.read_text(encoding="utf-8"), line=blk.line)
-        if text.lstrip().startswith("{"):
-            return statements_from_document(text, line=blk.line)
-        return None
+            return path.read_text(encoding="utf-8")
+        return text if text.lstrip().startswith("{") else None
 
     def _doc_statements(self, name: str) -> list[Statement]:
         if name in self._doc_cache:
@@ -349,17 +360,16 @@ class _Module:
 
 
 def _hcl_statement(raw: dict[str, Any], blk: _Block, index: int) -> Statement:
-    conditions: list[Condition] = []
-    for cond in raw.get("condition", []) or []:
-        conditions.append(
-            Condition(
-                str(cond.get("test", "")),
-                str(cond.get("variable", "")),
-                tuple(_list(cond.get("values"))),
-            )
+    conditions = [
+        Condition(
+            str(cond.get("test", "")),
+            str(cond.get("variable", "")),
+            tuple(_list(cond.get("values"))),
         )
+        for cond in raw.get("condition", []) or []
+    ]
     line = blk.statement_lines[index] if index < len(blk.statement_lines) else blk.line
-    return make_statement(
+    statement = Statement(
         effect=_str(raw.get("effect")) or "Allow",
         sid=_str(raw.get("sid")) or "",
         actions=tuple(_list(raw.get("actions"))),
@@ -370,3 +380,4 @@ def _hcl_statement(raw: dict[str, Any], blk: _Block, index: int) -> Statement:
         line=line,
         file=blk.file,
     )
+    return clean_statement(statement)

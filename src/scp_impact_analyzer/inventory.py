@@ -67,6 +67,20 @@ class InventoryBuilder:
         return None
 
     def build(self) -> Inventory:
+        self._set_members()
+        by_policy = self._identities_by_policy()
+        attachments: list[Attachment] = []
+        for key, policy in self.policies.items():
+            linked = by_policy.get(key, [])
+            if linked or key in self.standalone:
+                attachments.append(Attachment(policy=policy, identities=linked))
+        return Inventory(
+            attachments=attachments,
+            identities=list(self.identities.values()),
+            skipped=list(self.skipped),
+        )
+
+    def _set_members(self) -> None:
         members: dict[str, list[str]] = {}
         for group_key, user_key in self.memberships:
             members.setdefault(group_key, [])
@@ -77,6 +91,7 @@ class InventoryBuilder:
             if group is not None:
                 group.members = users
 
+    def _identities_by_policy(self) -> dict[str, list[Identity]]:
         by_policy: dict[str, list[Identity]] = {}
         for policy_key, identity_key in self.links:
             identity = self.identities.get(identity_key)
@@ -89,14 +104,4 @@ class InventoryBuilder:
             for target in targets:
                 if target not in bucket:
                     bucket.append(target)
-
-        attachments: list[Attachment] = []
-        for key, policy in self.policies.items():
-            linked = by_policy.get(key, [])
-            if linked or key in self.standalone:
-                attachments.append(Attachment(policy=policy, identities=linked))
-        return Inventory(
-            attachments=attachments,
-            identities=list(self.identities.values()),
-            skipped=list(self.skipped),
-        )
+        return by_policy

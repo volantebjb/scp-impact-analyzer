@@ -80,74 +80,92 @@ class _PlanReader:
     def read(self) -> Inventory:
         for res in self.resources:
             if res["type"] in _IDENTITY_TYPES:
-                values = res.get("values") or {}
-                self.b.add_identity(
-                    Identity(
-                        kind=_IDENTITY_TYPES[res["type"]],
-                        address=res["address"],
-                        name=values.get("name"),
-                        path=values.get("path") or "/",
-                        file=self.file,
-                    )
-                )
+                self._identity(res)
         for res in self.resources:
             if res["type"] == "aws_iam_policy":
                 values = res.get("values") or {}
                 self._policy(res, values.get("policy"), values.get("name") or res["name"], True)
         for res in self.resources:
-            rtype = res["type"]
-            values = res.get("values") or {}
-            if rtype in _INLINE_TYPES:
-                attr, kind = _INLINE_TYPES[rtype]
-                key = self._policy(res, values.get("policy"), values.get("name") or res["name"])
-                for ident in self._identities(res, attr, values.get(attr), kind):
-                    if key:
-                        self.b.link(key, ident)
-            elif rtype in _ATTACH_TYPES:
-                attr, kind = _ATTACH_TYPES[rtype]
-                idents = self._identities(res, attr, values.get(attr), kind)
-                self._attach(res, values.get("policy_arn"), idents)
-            elif rtype == "aws_iam_policy_attachment":
-                idents: list[str] = []
-                for attr, kind in (
-                    ("roles", IdentityKind.ROLE),
-                    ("users", IdentityKind.USER),
-                    ("groups", IdentityKind.GROUP),
-                ):
-                    for name in values.get(attr) or []:
-                        idents.append(self.b.identity_by_name(kind, name))
-                    if not values.get(attr):
-                        idents.extend(self._ref_targets(res, attr, f"aws_iam_{kind.value}"))
-                self._attach(res, values.get("policy_arn"), idents)
-            elif rtype == "aws_iam_role":
-                for i, inline in enumerate(values.get("inline_policy") or []):
-                    if not inline.get("policy"):
-                        continue
-                    key = self._policy(
-                        res,
-                        inline["policy"],
-                        inline.get("name") or f"{res['name']}-inline-{i}",
-                        key=f"{res['address']}.inline_policy[{i}]",
-                    )
-                    if key:
-                        self.b.link(key, res["address"])
-                for arn in values.get("managed_policy_arns") or []:
-                    self._attach(res, arn, [res["address"]])
-            elif rtype == "aws_iam_group_membership":
-                groups = self._identities(res, "group", values.get("group"), IdentityKind.GROUP)
-                users = [
-                    self.b.identity_by_name(IdentityKind.USER, u) for u in values.get("users") or []
-                ]
-                for group in groups:
-                    for user in users:
-                        self.b.add_membership(group, user)
-            elif rtype == "aws_iam_user_group_membership":
-                users = self._identities(res, "user", values.get("user"), IdentityKind.USER)
-                for name in values.get("groups") or []:
-                    group = self.b.identity_by_name(IdentityKind.GROUP, name)
-                    for user in users:
-                        self.b.add_membership(group, user)
+            self._links(res)
         return self.b.build()
+
+    def _identity(self, res: dict[str, Any]) -> None:
+        values = res.get("values") or {}
+        self.b.add_identity(
+            Identity(
+                kind=_IDENTITY_TYPES[res["type"]],
+                address=res["address"],
+                name=values.get("name"),
+                path=values.get("path") or "/",
+                file=self.file,
+            )
+        )
+
+    def _links(self, res: dict[str, Any]) -> None:
+        rtype = res["type"]
+        values = res.get("values") or {}
+        if rtype in _INLINE_TYPES:
+            self._inline_policy(res, values)
+        elif rtype in _ATTACH_TYPES:
+            attr, kind = _ATTACH_TYPES[rtype]
+            idents = self._identities(res, attr, values.get(attr), kind)
+            self._attach(res, values.get("policy_arn"), idents)
+        elif rtype == "aws_iam_policy_attachment":
+            self._policy_attachment(res, values)
+        elif rtype == "aws_iam_role":
+            self._role_extras(res, values)
+        elif rtype == "aws_iam_group_membership":
+            groups = self._identities(res, "group", values.get("group"), IdentityKind.GROUP)
+            users = [
+                self.b.identity_by_name(IdentityKind.USER, u) for u in values.get("users") or []
+            ]
+            self._memberships(groups, users)
+        elif rtype == "aws_iam_user_group_membership":
+            users = self._identities(res, "user", values.get("user"), IdentityKind.USER)
+            groups = [
+                self.b.identity_by_name(IdentityKind.GROUP, g) for g in values.get("groups") or []
+            ]
+            self._memberships(groups, users)
+
+    def _inline_policy(self, res: dict[str, Any], values: dict[str, Any]) -> None:
+        attr, kind = _INLINE_TYPES[res["type"]]
+        key = self._policy(res, values.get("policy"), values.get("name") or res["name"])
+        for ident in self._identities(res, attr, values.get(attr), kind):
+            if key:
+                self.b.link(key, ident)
+
+    def _policy_attachment(self, res: dict[str, Any], values: dict[str, Any]) -> None:
+        idents: list[str] = []
+        for attr, kind in (
+            ("roles", IdentityKind.ROLE),
+            ("users", IdentityKind.USER),
+            ("groups", IdentityKind.GROUP),
+        ):
+            names = values.get(attr) or []
+            idents.extend(self.b.identity_by_name(kind, name) for name in names)
+            if not names:
+                idents.extend(self._ref_targets(res, attr, f"aws_iam_{kind.value}"))
+        self._attach(res, values.get("policy_arn"), idents)
+
+    def _role_extras(self, res: dict[str, Any], values: dict[str, Any]) -> None:
+        for i, inline in enumerate(values.get("inline_policy") or []):
+            if not inline.get("policy"):
+                continue
+            key = self._policy(
+                res,
+                inline["policy"],
+                inline.get("name") or f"{res['name']}-inline-{i}",
+                key=f"{res['address']}.inline_policy[{i}]",
+            )
+            if key:
+                self.b.link(key, res["address"])
+        for arn in values.get("managed_policy_arns") or []:
+            self._attach(res, arn, [res["address"]])
+
+    def _memberships(self, groups: list[str], users: list[str]) -> None:
+        for group in groups:
+            for user in users:
+                self.b.add_membership(group, user)
 
     def _policy(
         self,
@@ -213,7 +231,7 @@ class _PlanReader:
         out: list[str] = []
         for ref in expr.get("references", []):
             parts = ref.split(".")
-            if len(parts) >= 2 and parts[0] == rtype:
+            if len(parts) > 1 and parts[0] == rtype:
                 target = config_address(f"{module}{parts[0]}.{parts[1]}")
                 for planned in self.instances.get(target, []):
                     if planned not in out:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
 
@@ -192,40 +192,31 @@ def _clean(values: tuple[str, ...], *, variables: bool = False) -> tuple[tuple[s
     return tuple(cleaned), changed
 
 
-def make_statement(
-    *,
-    effect: str,
-    sid: str = "",
-    actions: tuple[str, ...] = (),
-    not_actions: tuple[str, ...] = (),
-    resources: tuple[str, ...] = (),
-    not_resources: tuple[str, ...] = (),
-    conditions: tuple[Condition, ...] = (),
-    line: int | None = None,
-    file: str = "",
-) -> Statement:
-    """Build a Statement and replace Terraform expressions in its values with `*`."""
+def clean_statement(statement: Statement) -> Statement:
+    """Replace Terraform expressions in the values of a statement with `*`."""
     flags: list[bool] = []
     fields: list[tuple[str, ...]] = []
-    for values in (actions, not_actions, resources, not_resources):
+    for values in (
+        statement.actions,
+        statement.not_actions,
+        statement.resources,
+        statement.not_resources,
+    ):
         cleaned, hit = _clean(values, variables=True)
         fields.append(cleaned)
         flags.append(hit)
-    clean_conditions: list[Condition] = []
-    for cond in conditions:
+    conditions: list[Condition] = []
+    for cond in statement.conditions:
         cleaned, hit = _clean(cond.values)
         flags.append(hit or "${" in cond.key)
-        clean_conditions.append(Condition(cond.operator, cond.key, cleaned))
-    return Statement(
-        effect=effect,
-        sid=sid,
+        conditions.append(Condition(cond.operator, cond.key, cleaned))
+    return replace(
+        statement,
         actions=fields[0],
         not_actions=fields[1],
         resources=fields[2],
         not_resources=fields[3],
-        conditions=tuple(clean_conditions),
-        line=line,
-        file=file,
+        conditions=tuple(conditions),
         unresolved=any(flags),
     )
 
@@ -238,7 +229,7 @@ def statement_from_json(raw: Any, *, line: int | None = None) -> Statement:
         raise PolicyError(f"Effect must be Allow or Deny, got {effect!r}")
     if ("Action" in raw) == ("NotAction" in raw):
         raise PolicyError("a statement needs exactly one of Action and NotAction")
-    return make_statement(
+    statement = Statement(
         effect=effect,
         sid=str(raw.get("Sid", "")),
         actions=_as_tuple(raw.get("Action")),
@@ -248,6 +239,7 @@ def statement_from_json(raw: Any, *, line: int | None = None) -> Statement:
         conditions=parse_conditions(raw.get("Condition")),
         line=line,
     )
+    return clean_statement(statement)
 
 
 def statements_from_document(doc: Any, *, line: int | None = None) -> list[Statement]:
