@@ -68,6 +68,7 @@ CALLER_CONTROLLED_KEYS = frozenset(
     }
 )
 CALLER_CONTROLLED_PREFIXES = ("aws:requesttag/",)
+ARN_PARTS = 6
 
 _NARROWING_OPERATORS = {
     "stringequals",
@@ -159,33 +160,36 @@ def evaluate_conditions(conditions: tuple[Condition, ...], ctx: Context) -> Cond
 
 
 def _condition(cond: Condition, ctx: Context) -> tuple[Tri, str]:
-    op = cond.operator
-    lower = op.lower()
-    key = cond.key.lower()
+    lower = cond.operator.lower()
     if lower.startswith(("foranyvalue:", "forallvalues:")):
         return Tri.UNKNOWN, "multi-value operator"
-    if_exists = lower.endswith("ifexists")
-    base = lower[: -len("ifexists")] if if_exists else lower
-    present = ctx.values.get(key)
+    base = lower.removesuffix("ifexists")
+    present = ctx.values.get(cond.key.lower())
     if base == "null":
-        if present is None:
-            return Tri.UNKNOWN, "key may or may not be in the request"
-        wants_absent = any(v.lower() == "true" for v in cond.values)
-        return (Tri.FALSE if wants_absent else Tri.TRUE), "key is always in the request"
+        return _null(cond, present)
     if present is None:
         return Tri.UNKNOWN, "value not known offline"
     if any("${" in v for v in cond.values):
         return Tri.UNKNOWN, "policy variable in value"
-    per_value = {v: _one(base, v, cond.values) for v in present}
+    return _combine({v: _one(base, v, cond.values) for v in present})
+
+
+def _null(cond: Condition, present: tuple[str, ...] | None) -> tuple[Tri, str]:
+    if present is None:
+        return Tri.UNKNOWN, "key may or may not be in the request"
+    wants_absent = any(v.lower() == "true" for v in cond.values)
+    return (Tri.FALSE if wants_absent else Tri.TRUE), "key is always in the request"
+
+
+def _combine(per_value: dict[str, Tri]) -> tuple[Tri, str]:
     states = set(per_value.values())
-    if states == {Tri.TRUE}:
-        return Tri.TRUE, f"value {', '.join(present)}"
-    if states == {Tri.FALSE}:
-        return Tri.FALSE, f"value {', '.join(present)}"
+    listed = ", ".join(per_value)
+    if states in ({Tri.TRUE}, {Tri.FALSE}):
+        return states.pop(), f"value {listed}"
     if Tri.UNKNOWN not in states:
         hit = [v for v, st in per_value.items() if st is Tri.TRUE]
         return Tri.PARTIAL, "holds only for " + ", ".join(hit)
-    return Tri.UNKNOWN, f"value {', '.join(present)} is not fully known"
+    return Tri.UNKNOWN, f"value {listed} is not fully known"
 
 
 def _one(base: str, value: str, wanted: tuple[str, ...]) -> Tri:
@@ -229,8 +233,9 @@ def _arn_aware(test: Callable[[str, str], bool], pattern: str, value: str) -> bo
     `arn:aws:iam::*:root` does not match a role ARN.
     """
     if pattern.startswith("arn:") and value.startswith("arn:"):
-        left, right = pattern.split(":", 5), value.split(":", 5)
-        if len(left) == len(right) == 6:
+        left = pattern.split(":", ARN_PARTS - 1)
+        right = value.split(":", ARN_PARTS - 1)
+        if len(left) == len(right) == ARN_PARTS:
             return all(test(a, b) for a, b in zip(left, right, strict=True))
     return test(pattern, value)
 
@@ -253,9 +258,11 @@ def action_overlap(allow: Statement, deny: Statement) -> Overlap | None:
             return None
         return Overlap(_unique(parts), covered == len(allow.actions))
     if deny.actions:
-        for d in deny.actions:
-            if not any(wildcard.contains(x, d, ignore_case=ic) for x in allow.not_actions):
-                parts.append(d)
+        parts.extend(
+            d
+            for d in deny.actions
+            if not any(wildcard.contains(x, d, ignore_case=ic) for x in allow.not_actions)
+        )
         return Overlap(_unique(parts), False) if parts else None
     if deny.not_actions:
         return Overlap(["* (outside both NotAction lists)"], False)
@@ -275,9 +282,9 @@ def resource_overlap(allow: Statement, deny: Statement) -> Overlap | None:
             return None
         return Overlap(_unique(parts), covered == len(allowed))
     if denied:
-        for d in denied:
-            if not any(wildcard.contains(x, d) for x in allow.not_resources):
-                parts.append(d)
+        parts.extend(
+            d for d in denied if not any(wildcard.contains(x, d) for x in allow.not_resources)
+        )
         return Overlap(_unique(parts), False) if parts else None
     return Overlap(["* (outside both NotResource lists)"], False)
 
@@ -375,95 +382,111 @@ def _principal_label(identity: Identity | None, settings: Settings) -> str:
 
 
 def analyze(inventory: Inventory, scps: list[PolicyDoc], settings: Settings) -> Result:
-    findings: dict[tuple[object, ...], Finding] = {}
-    exemptions: list[Exemption] = []
-    skipped = list(inventory.skipped)
+    denies = [(scp, i, st) for scp in scps for i, st in enumerate(scp.statements) if st.is_deny]
+    report = _Report(settings, skipped=list(inventory.skipped))
     allow_count = 0
-    deny_statements = [
-        (scp, i, st) for scp in scps for i, st in enumerate(scp.statements) if st.is_deny
-    ]
     for attachment in inventory.attachments:
-        policy = attachment.policy
-        for idx, allow in enumerate(policy.statements):
+        for idx, allow in enumerate(attachment.policy.statements):
             if not allow.is_allow:
                 continue
             allow_count += 1
             for identity in _principals(attachment.identities):
                 if identity is not None and identity.path.startswith("/aws-service-role/"):
-                    skipped.append(f"{identity.address}: service-linked role, SCPs do not apply")
+                    report.skipped.append(
+                        f"{identity.address}: service-linked role, SCPs do not apply"
+                    )
                     continue
-                ctx = Context.for_principal(identity, settings, allow)
-                for scp, sidx, deny in deny_statements:
-                    actions = action_overlap(allow, deny)
-                    if actions is None:
-                        continue
-                    resources = resource_overlap(allow, deny)
-                    if resources is None:
-                        continue
-                    cond = evaluate_conditions(deny.conditions, ctx)
-                    principal = _principal_label(identity, settings)
-                    if cond.state is Tri.FALSE:
-                        exemptions.append(
-                            Exemption(
-                                scp=scp.name,
-                                scp_sid=deny.label(sidx),
-                                policy_address=policy.address,
-                                statement=allow.label(idx),
-                                principal=principal,
-                                reason="; ".join(cond.notes),
-                            )
-                        )
-                        continue
-                    severity = _severity(cond, actions.full and resources.full)
-                    notes = list(cond.notes)
-                    if allow.unresolved:
-                        notes.append(
-                            "some values are Terraform expressions; the tool read them as *"
-                        )
-                    if allow.conditions:
-                        notes.append("the Allow statement has its own conditions")
-                    key = (
-                        policy.address,
-                        idx,
-                        scp.name,
-                        sidx,
-                        severity,
-                        tuple(actions.parts),
-                        tuple(notes),
-                    )
-                    existing = findings.get(key)
-                    if existing is not None:
-                        if principal not in existing.principals:
-                            existing.principals.append(principal)
-                        continue
-                    findings[key] = Finding(
-                        severity=severity,
-                        scp=scp.name,
-                        scp_sid=deny.label(sidx),
-                        scp_file=scp.file,
-                        policy=policy.name,
-                        policy_address=policy.address,
-                        file=allow.file or policy.file,
-                        line=allow.line or policy.line,
-                        statement=allow.label(idx),
-                        principals=[principal],
-                        actions=actions.parts,
-                        resources=resources.parts,
-                        conditional=cond.state is Tri.UNKNOWN,
-                        notes=notes,
-                    )
+                report.check(attachment.policy, (idx, allow), identity, denies)
     ordered = sorted(
-        findings.values(),
+        report.findings.values(),
         key=lambda f: (f.severity.rank, f.scp, f.scp_sid, f.file, f.line or 0, f.statement),
     )
     return Result(
         findings=ordered,
-        exemptions=exemptions,
-        skipped=_unique(skipped),
+        exemptions=report.exemptions,
+        skipped=_unique(report.skipped),
         policies=len(inventory.attachments),
         statements=allow_count,
-        scp_statements=len(deny_statements),
+        scp_statements=len(denies),
     )
+
+
+@dataclass
+class _Report:
+    settings: Settings
+    skipped: list[str]
+    findings: dict[tuple[object, ...], Finding] = field(default_factory=dict)
+    exemptions: list[Exemption] = field(default_factory=list)
+
+    def check(
+        self,
+        policy: PolicyDoc,
+        numbered: tuple[int, Statement],
+        identity: Identity | None,
+        denies: list[tuple[PolicyDoc, int, Statement]],
+    ) -> None:
+        idx, allow = numbered
+        ctx = Context.for_principal(identity, self.settings, allow)
+        principal = _principal_label(identity, self.settings)
+        for scp, sidx, deny in denies:
+            actions = action_overlap(allow, deny)
+            resources = resource_overlap(allow, deny)
+            if actions is None or resources is None:
+                continue
+            cond = evaluate_conditions(deny.conditions, ctx)
+            if cond.state is Tri.FALSE:
+                self.exemptions.append(
+                    Exemption(
+                        scp=scp.name,
+                        scp_sid=deny.label(sidx),
+                        policy_address=policy.address,
+                        statement=allow.label(idx),
+                        principal=principal,
+                        reason="; ".join(cond.notes),
+                    )
+                )
+                continue
+            self._add(
+                Finding(
+                    severity=_severity(cond, actions.full and resources.full),
+                    scp=scp.name,
+                    scp_sid=deny.label(sidx),
+                    scp_file=scp.file,
+                    policy=policy.name,
+                    policy_address=policy.address,
+                    file=allow.file or policy.file,
+                    line=allow.line or policy.line,
+                    statement=allow.label(idx),
+                    principals=[principal],
+                    actions=actions.parts,
+                    resources=resources.parts,
+                    conditional=cond.state is Tri.UNKNOWN,
+                    notes=_notes(cond, allow),
+                )
+            )
+
+    def _add(self, finding: Finding) -> None:
+        # One finding per conflict, with every principal that hits it
+        key = (
+            finding.policy_address,
+            finding.statement,
+            finding.rule_id,
+            finding.severity,
+            tuple(finding.actions),
+            tuple(finding.notes),
+        )
+        existing = self.findings.setdefault(key, finding)
+        if finding.principals[0] not in existing.principals:
+            existing.principals.extend(finding.principals)
+
+
+def _notes(cond: ConditionResult, allow: Statement) -> list[str]:
+    notes = list(cond.notes)
+    if allow.unresolved:
+        notes.append("some values are Terraform expressions; the tool read them as *")
+    if allow.conditions:
+        notes.append("the Allow statement has its own conditions")
+    return notes
 
 
 def _severity(cond: ConditionResult, full: bool) -> Severity:
