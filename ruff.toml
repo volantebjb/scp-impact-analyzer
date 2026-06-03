@@ -2,6 +2,12 @@ line-length = 100
 
 [lint]
 # ANN: every function must have type hints. ty does not ask for them, so ruff does
-extend-select = ["ANN"]
+extend-select = [
+    "E", "W", "F", "I", "ANN", "A", "ARG", "B", "C4", "C90", "DTZ", "N", "PERF", "PIE", "PL", "PT",
+    "PTH", "RET", "RUF", "S", "SIM", "UP",
+]
 # ANN401 bans `Any` in hints. An explicit `Any` is allowed
 ignore = ["ANN401"]
+
+[lint.per-file-ignores]
+"tests/**" = ["S101", "PLR2004"]

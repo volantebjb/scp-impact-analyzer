@@ -57,5 +57,5 @@ def test_duplicate_names_and_empty_folder(tmp_path: Path) -> None:
     with pytest.raises(PolicyError, match="duplicate"):
         load_scps([tmp_path / "a", tmp_path / "b"])
     (tmp_path / "empty").mkdir()
-    with pytest.raises(PolicyError, match="no \\*.json"):
+    with pytest.raises(PolicyError, match=r"no \*\.json"):
         load_scps([tmp_path / "empty"])
