@@ -18,3 +18,9 @@ pre-commit:
     - name: pytest
       glob: "{*.py,*.tf,*.json}"
       run: uv run --locked pytest -q
+
+commit-msg:
+  jobs:
+    # The first line is "type(scope): subject"
+    - name: message
+      run: 'head -n 1 {1} | grep -qE "^(feat|fix|docs|test|chore|refactor|build)\([a-z]+\): .+"'
